@@ -1,15 +1,22 @@
 package com.fallahibagaskara.museswitcher
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
 import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
+import android.provider.MediaStore
+import android.util.Base64
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -28,7 +35,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.Locale
+import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -59,6 +70,12 @@ class WebViewManager(
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
         /** Diagnostic log tag: host + decision only, never a full URL. */
         const val NAV_TAG = "MuseSwitcherNav"
+        /** JavascriptInterface name for blob downloads (token-gated). */
+        const val BLOB_BRIDGE_NAME = "MuseSwitcherDownload"
+        /** Blob downloads bigger than this are refused, never OOM'd. */
+        const val BLOB_MAX_BYTES = 200L * 1024 * 1024
+        /** No chunk for this long = dead page; abort and clean up. */
+        const val BLOB_TIMEOUT_MS = 5 * 60_000L
 
         fun isMuseHost(host: String?): Boolean {
             val h = host?.lowercase(Locale.ROOT).orEmpty()
@@ -252,6 +269,10 @@ class WebViewManager(
         }
         view.webViewClient = Client(accountId)
         view.webChromeClient = Chrome(accountId)
+        // Blob-download bridge. It is inert without a one-time session
+        // token that native creates only when THIS view's DownloadListener
+        // fires, so a page cannot write files to Download on its own.
+        view.addJavascriptInterface(BlobDownloadBridge(), BLOB_BRIDGE_NAME)
         // Downloads: WebView has no built-in handling, so tapping a ZIP
         // attachment in a chat used to do nothing at all. The system
         // DownloadManager saves to the public Download folder (no storage
@@ -263,13 +284,16 @@ class WebViewManager(
         // string comes from THIS account's profile CookieManager, never
         // the global one. Set here so main view and popup both get it.
         view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            startDownload(accountId, url, userAgent, contentDisposition, mimeType)
+            // Pass the exact view: a blob: URL is only fetchable in the
+            // page context that created it (main view or popup alike).
+            startDownload(accountId, view, url, userAgent, contentDisposition, mimeType)
         }
         return view
     }
 
     private fun startDownload(
         accountId: String,
+        view: WebView,
         url: String?,
         userAgent: String?,
         contentDisposition: String?,
@@ -284,11 +308,12 @@ class WebViewManager(
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: ""
         if (scheme == "blob" || scheme == "data") {
-            // DownloadManager cannot fetch blob:/data: URLs (they live
-            // inside the page). Say so instead of failing silently;
-            // signed https attachment links are the normal path.
-            Log.d(NAV_TAG, "decision=download-unsupported scheme=$scheme")
-            toast("This file can't be downloaded in-app (blob/data link). Open the chat on desktop to save it.")
+            // muse.ai chat attachments ARE blob: URLs (verified on the
+            // emulator 2026-12-13; iOS WKDownload handles them natively).
+            // DownloadManager cannot fetch them — they live inside the
+            // page — so read the bytes in-page and stream them to native
+            // in base64 chunks (see startBlobDownload).
+            startBlobDownload(view, url, contentDisposition, mimeType)
             return
         }
         if (scheme != "http" && scheme != "https") {
@@ -318,6 +343,314 @@ class WebViewManager(
         } catch (e: Exception) {
             Log.d(NAV_TAG, "decision=download-failed host=${uri.host ?: ""}")
             toast("Download failed: ${e.message ?: "unknown error"}")
+        }
+    }
+
+    // ---- Blob / data downloads (chat attachments) ----
+    //
+    // Protocol, all calls carrying the one-time token native minted when
+    // the DownloadListener fired:
+    //   begin(token, totalBytes, mimeType, suggestedName) -> Boolean
+    //   chunk(token, base64)                              -> Boolean
+    //   finish(token) / fail(token, message)
+    // The injected script fetches the blob in the page that created it,
+    // slices it (512 KB), and base64s each slice in 32 KB sub-pieces so
+    // neither side ever holds the whole file as one string. Native
+    // writes straight to the public Download collection (MediaStore on
+    // Android 10+, no permission; app-specific Downloads folder on
+    // Android 8/9, where public Download would need a storage
+    // permission this app deliberately does not ask for).
+
+    private class BlobSession(
+        val token: String,
+        val fallbackName: String,
+        val fallbackMime: String?
+    ) {
+        var fileName: String = fallbackName
+        var totalBytes: Long = -1
+        var writtenBytes: Long = 0
+        var output: OutputStream? = null
+        var mediaUri: Uri? = null
+        var file: File? = null
+        var begun: Boolean = false
+        @Volatile var lastActivityAt: Long = System.currentTimeMillis()
+    }
+
+    private val blobSessions = mutableMapOf<String, BlobSession>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun toastOnMain(message: String) {
+        mainHandler.post {
+            Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startBlobDownload(
+        view: WebView,
+        url: String,
+        contentDisposition: String?,
+        mimeType: String?
+    ) {
+        val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val session = BlobSession(
+            token = UUID.randomUUID().toString(),
+            fallbackName = sanitizeFileName(guessed),
+            fallbackMime = mimeType
+        )
+        synchronized(blobSessions) { blobSessions[session.token] = session }
+        Log.d(NAV_TAG, "decision=blob-download-started")
+        toastOnMain("Downloading ${session.fallbackName}…")
+        // Inactivity watchdog: a dead page must not leak a pending
+        // MediaStore row or a half-written file forever.
+        scope.launch {
+            while (true) {
+                delay(30_000)
+                val alive = synchronized(blobSessions) { blobSessions[session.token] === session }
+                if (!alive) break
+                if (System.currentTimeMillis() - session.lastActivityAt > BLOB_TIMEOUT_MS) {
+                    abortBlobSession(session, "Download timed out: ${session.fileName}")
+                    break
+                }
+            }
+        }
+        view.evaluateJavascript(blobDownloadScript(session.token, url), null)
+    }
+
+    private fun blobDownloadScript(token: String, url: String): String = """
+        (async () => {
+          const bridge = window.$BLOB_BRIDGE_NAME;
+          const token = ${JSONObject.quote(token)};
+          const url = ${JSONObject.quote(url)};
+          const MAX = $BLOB_MAX_BYTES;
+          const CHUNK = 512 * 1024;
+          try {
+            if (!bridge) throw new Error('download bridge missing');
+            const response = await fetch(url);
+            const blob = await response.blob();
+            if (blob.size > MAX) {
+              bridge.fail(token, 'File is too large to download in-app (' +
+                Math.round(blob.size / 1048576) + ' MB, limit ' +
+                Math.round(MAX / 1048576) + ' MB). Open the chat on desktop to save it.');
+              return;
+            }
+            let suggested = '';
+            try {
+              const anchors = document.querySelectorAll('a[download]');
+              for (const a of anchors) {
+                if (a.href === url && a.getAttribute('download')) {
+                  suggested = a.getAttribute('download');
+                  break;
+                }
+              }
+            } catch (_) {}
+            if (!bridge.begin(token, blob.size, blob.type || '', suggested)) return;
+            for (let offset = 0; offset < blob.size; offset += CHUNK) {
+              const slice = blob.slice(offset, Math.min(offset + CHUNK, blob.size));
+              const bytes = new Uint8Array(await slice.arrayBuffer());
+              let binary = '';
+              for (let i = 0; i < bytes.length; i += 32768) {
+                binary += String.fromCharCode.apply(
+                  null, bytes.subarray(i, Math.min(i + 32768, bytes.length)));
+              }
+              if (!bridge.chunk(token, btoa(binary))) return;
+              if ((offset / CHUNK) % 8 === 7) {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
+            }
+            bridge.finish(token);
+          } catch (e) {
+            try { bridge.fail(token, 'Download failed: ' + (e && e.message ? e.message : e)); } catch (_) {}
+          }
+        })();
+    """.trimIndent()
+
+    /** Strip any path/control characters; never empty, never a dotfile. */
+    private fun sanitizeFileName(raw: String?): String {
+        var name = raw.orEmpty()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
+            .trim()
+            .trimStart('.')
+        if (name.isEmpty()) name = "download.bin"
+        if (name.length > 180) {
+            val dot = name.lastIndexOf('.')
+            name = if (dot > 0) {
+                val ext = name.substring(dot)
+                name.substring(0, 180 - ext.length) + ext
+            } else name.substring(0, 180)
+        }
+        return name
+    }
+
+    /** "name.ext" -> "name (2).ext" until [exists] says free. */
+    private fun uniqueFileName(name: String, exists: (String) -> Boolean): String {
+        if (!exists(name)) return name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var n = 2
+        while (exists("$base ($n)$ext")) n++
+        return "$base ($n)$ext"
+    }
+
+    private fun openBlobOutput(session: BlobSession, mimeType: String?): Boolean {
+        val resolver = context.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            session.fileName = uniqueFileName(session.fileName) { candidate ->
+                try {
+                    resolver.query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        arrayOf(MediaStore.Downloads._ID),
+                        "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                        arrayOf(candidate), null
+                    )?.use { it.moveToFirst() } ?: false
+                } catch (e: Exception) { false }
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, session.fileName)
+                if (!mimeType.isNullOrEmpty()) put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            session.mediaUri = uri
+            session.output = resolver.openOutputStream(uri) ?: run {
+                try { resolver.delete(uri, null, null) } catch (e: Exception) { }
+                session.mediaUri = null
+                return false
+            }
+            return true
+        }
+        // Android 8/9 (minSdk 26): public Download needs a storage
+        // permission; use the app-specific Downloads folder instead —
+        // no permission, visible in Files under Android/data.
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: context.filesDir
+        dir.mkdirs()
+        session.fileName = uniqueFileName(session.fileName) { File(dir, it).exists() }
+        val file = File(dir, session.fileName)
+        session.file = file
+        session.output = FileOutputStream(file)
+        return true
+    }
+
+    private fun abortBlobSession(session: BlobSession, message: String?) {
+        val removed = synchronized(blobSessions) {
+            if (blobSessions[session.token] === session) {
+                blobSessions.remove(session.token); true
+            } else false
+        }
+        if (!removed) return
+        try { session.output?.close() } catch (e: Exception) { }
+        session.output = null
+        session.mediaUri?.let { uri ->
+            try { context.contentResolver.delete(uri, null, null) } catch (e: Exception) { }
+        }
+        session.file?.let { try { it.delete() } catch (e: Exception) { } }
+        Log.d(NAV_TAG, "decision=blob-download-aborted")
+        if (!message.isNullOrEmpty()) toastOnMain(message)
+    }
+
+    inner class BlobDownloadBridge {
+        @JavascriptInterface
+        fun begin(token: String?, totalBytes: Long, mimeType: String?, suggestedName: String?): Boolean {
+            val session = synchronized(blobSessions) { blobSessions[token] } ?: return false
+            synchronized(session) {
+                if (session.begun) return false
+                if (totalBytes < 0 || totalBytes > BLOB_MAX_BYTES) {
+                    abortBlobSession(session,
+                        "File is too large to download in-app. Open the chat on desktop to save it.")
+                    return false
+                }
+                // Prefer a real name from the page's download attribute
+                // when the listener only gave us a generic guess.
+                val suggested = sanitizeFileName(suggestedName)
+                if (suggested != "download.bin" &&
+                    (session.fallbackName == "download.bin" ||
+                        session.fallbackName.startsWith("downloadfile"))
+                ) {
+                    session.fileName = suggested
+                }
+                session.totalBytes = totalBytes
+                val mime = mimeType?.ifEmpty { null } ?: session.fallbackMime
+                val opened = try {
+                    openBlobOutput(session, mime)
+                } catch (e: Exception) { false }
+                if (!opened) {
+                    abortBlobSession(session, "Download failed: could not create ${session.fileName}")
+                    return false
+                }
+                session.begun = true
+                session.lastActivityAt = System.currentTimeMillis()
+                return true
+            }
+        }
+
+        @JavascriptInterface
+        fun chunk(token: String?, base64: String?): Boolean {
+            val session = synchronized(blobSessions) { blobSessions[token] } ?: return false
+            synchronized(session) {
+                val out = session.output ?: return false
+                if (base64.isNullOrEmpty()) return true
+                return try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    if (session.writtenBytes + bytes.size > BLOB_MAX_BYTES) {
+                        abortBlobSession(session,
+                            "File is too large to download in-app. Open the chat on desktop to save it.")
+                        return false
+                    }
+                    out.write(bytes)
+                    session.writtenBytes += bytes.size
+                    session.lastActivityAt = System.currentTimeMillis()
+                    true
+                } catch (e: Exception) {
+                    abortBlobSession(session, "Download failed: ${session.fileName}")
+                    false
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun finish(token: String?) {
+            val session = synchronized(blobSessions) { blobSessions[token] } ?: return
+            synchronized(session) {
+                if (session.totalBytes >= 0 && session.writtenBytes != session.totalBytes) {
+                    abortBlobSession(session,
+                        "Download incomplete: ${session.fileName} " +
+                            "(${session.writtenBytes} of ${session.totalBytes} bytes)")
+                    return
+                }
+                try {
+                    session.output?.flush()
+                    session.output?.close()
+                } catch (e: Exception) {
+                    abortBlobSession(session, "Download failed: ${session.fileName}")
+                    return
+                }
+                session.output = null
+                session.mediaUri?.let { uri ->
+                    try {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING, 0)
+                        }
+                        context.contentResolver.update(uri, values, null, null)
+                    } catch (e: Exception) { /* file is written either way */ }
+                }
+                synchronized(blobSessions) { blobSessions.remove(session.token) }
+                Log.d(NAV_TAG, "decision=blob-download-finished bytes=${session.writtenBytes}")
+                val where = if (session.mediaUri != null) "in the Download folder"
+                    else "in Files › Android/data › Muse Switcher › Download"
+                toastOnMain("Saved ${session.fileName} $where")
+            }
+        }
+
+        @JavascriptInterface
+        fun fail(token: String?, message: String?) {
+            val session = synchronized(blobSessions) { blobSessions[token] } ?: return
+            abortBlobSession(session,
+                message?.take(300)?.ifEmpty { null } ?: "Download failed: ${session.fileName}")
         }
     }
 
