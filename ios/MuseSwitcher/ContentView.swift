@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var path: [UUID] = []
     @State private var currentWebView: WKWebView?
     @State private var currentAccountID: UUID?
+    @State private var showDownloadShare = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -60,6 +61,41 @@ struct ContentView: View {
         .fullScreenCover(isPresented: popupBinding) {
             if let popup = webViewManager.popupWebView {
                 PopupWebView(popup: popup)
+            }
+        }
+        // Download banner: progress, then "Saved …" with a Share button
+        // (move the file to iCloud/Files), or the failure — a download
+        // is never silent. The file itself is in the app's Documents,
+        // visible in Files › On My iPhone › Muse Switcher.
+        .overlay(alignment: .bottom) {
+            if let message = webViewManager.downloadMessage {
+                HStack(spacing: 12) {
+                    Text(message)
+                        .font(.footnote)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if webViewManager.downloadedFileURL != nil {
+                        Button("Share") { showDownloadShare = true }
+                            .font(.footnote.bold())
+                    }
+                    Button {
+                        webViewManager.dismissDownloadMessage()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .accessibilityLabel("Dismiss")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .shadow(radius: 8, y: 2)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+        }
+        .sheet(isPresented: $showDownloadShare) {
+            if let fileURL = webViewManager.downloadedFileURL {
+                ShareSheet(items: [fileURL])
             }
         }
     }

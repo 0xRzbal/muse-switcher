@@ -2,12 +2,15 @@ package com.fallahibagaskara.museswitcher
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Environment
 import android.os.Message
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -19,6 +22,7 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -97,6 +101,20 @@ class WebViewManager(
                 || h == "fb.com" || h.endsWith(".fb.com")
                 || h == "instagram.com" || h.endsWith(".instagram.com")
                 || h.contains("google.com") || h.contains("apple.com")
+        }
+        /** Extensions that are files, not pages (same list as iOS). */
+        val DOWNLOAD_EXTENSIONS = setOf(
+            "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "csv", "txt", "md", "json", "xml", "ics",
+            "png", "jpg", "jpeg", "gif", "webp", "heic", "svg",
+            "mp3", "wav", "m4a", "mp4", "mov", "m4v",
+            "dmg", "pkg", "ipa", "apk", "exe", "msi"
+        )
+        fun isDownloadUrl(url: Uri): Boolean {
+            val path = url.path?.lowercase(Locale.ROOT) ?: return false
+            val ext = path.substringAfterLast('.', "")
+            return ext in DOWNLOAD_EXTENSIONS
         }
         /** Live manual-switch WebViews kept at most; group waves are protected. */
         const val MAX_CACHED = 4
@@ -234,7 +252,73 @@ class WebViewManager(
         }
         view.webViewClient = Client(accountId)
         view.webChromeClient = Chrome(accountId)
+        // Downloads: WebView has no built-in handling, so tapping a ZIP
+        // attachment in a chat used to do nothing at all. The system
+        // DownloadManager saves to the public Download folder (no storage
+        // permission needed on Android 10+; minSdk is 26 but the public
+        // Downloads collection via DownloadManager is permission-free
+        // there too) and posts its own progress/completion notification.
+        // The account's own profile cookies ride along so muse.ai
+        // attachment URLs that need the login still work — the cookie
+        // string comes from THIS account's profile CookieManager, never
+        // the global one. Set here so main view and popup both get it.
+        view.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            startDownload(accountId, url, userAgent, contentDisposition, mimeType)
+        }
         return view
+    }
+
+    private fun startDownload(
+        accountId: String,
+        url: String?,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?
+    ) {
+        fun toast(message: String) =
+            Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+        if (url.isNullOrEmpty()) {
+            toast("Download failed: empty URL")
+            return
+        }
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: ""
+        if (scheme == "blob" || scheme == "data") {
+            // DownloadManager cannot fetch blob:/data: URLs (they live
+            // inside the page). Say so instead of failing silently;
+            // signed https attachment links are the normal path.
+            Log.d(NAV_TAG, "decision=download-unsupported scheme=$scheme")
+            toast("This file can't be downloaded in-app (blob/data link). Open the chat on desktop to save it.")
+            return
+        }
+        if (scheme != "http" && scheme != "https") {
+            toast("Download failed: unsupported link")
+            return
+        }
+        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        try {
+            val request = DownloadManager.Request(uri)
+                .setTitle(fileName)
+                .setDescription("Muse Switcher")
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS, fileName)
+                .setMimeType(mimeType)
+            if (!userAgent.isNullOrEmpty()) request.addRequestHeader("User-Agent", userAgent)
+            // This account's profile cookies only (see listener comment).
+            val cookies = try {
+                profile(accountId).cookieManager.getCookie(url)
+            } catch (e: Exception) { null }
+            if (!cookies.isNullOrEmpty()) request.addRequestHeader("Cookie", cookies)
+            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            manager.enqueue(request)
+            Log.d(NAV_TAG, "decision=download-started host=${uri.host ?: ""}")
+            toast("Downloading $fileName…")
+        } catch (e: Exception) {
+            Log.d(NAV_TAG, "decision=download-failed host=${uri.host ?: ""}")
+            toast("Download failed: ${e.message ?: "unknown error"}")
+        }
     }
 
     /** Active login popup per account (at most one — a second window.open replaces it). */
@@ -509,6 +593,13 @@ class WebViewManager(
                 // logged-out account): this IS the login leaving for its
                 // IdP, whatever host that is this month.
                 Log.d(NAV_TAG, "decision=in-app-armed host=$host")
+                return false
+            }
+            if (isDownloadUrl(url)) {
+                // A file, not a page: let WebView load it so the
+                // DownloadListener fires and DownloadManager saves it,
+                // instead of ejecting it to the browser.
+                Log.d(NAV_TAG, "decision=in-app-download-link host=$host")
                 return false
             }
             // Ordinary external link on a logged-in muse.ai page.

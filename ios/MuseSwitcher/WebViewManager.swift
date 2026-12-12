@@ -41,6 +41,35 @@ final class WebViewManager: ObservableObject {
     /// never disappear into a hidden window.
     @Published private(set) var popupWebView: WKWebView?
     @Published private(set) var popupHost: String?
+    /// Download state for the banner in ContentView. WKWebView has no
+    /// built-in download handling: without the WKDownloadDelegate in
+    /// WebViewNavigationHandler, tapping a ZIP attachment in a chat did
+    /// nothing at all — no file, no error. Finished files land in the
+    /// app's Documents folder, which Info.plist exposes to the Files app
+    /// (UIFileSharingEnabled), and the banner offers the share sheet so
+    /// the file can be moved to iCloud/Files in one tap.
+    @Published private(set) var downloadMessage: String?
+    @Published private(set) var downloadedFileURL: URL?
+
+    func downloadDidStart(name: String) {
+        downloadedFileURL = nil
+        downloadMessage = "Downloading \(name)…"
+    }
+    func downloadDidProgress(name: String, fraction: Double) {
+        downloadMessage = "Downloading \(name)… \(Int(fraction * 100))%"
+    }
+    func downloadDidFinish(fileURL: URL) {
+        downloadedFileURL = fileURL
+        downloadMessage = "Saved \(fileURL.lastPathComponent) — in Files › On My iPhone › Muse Switcher"
+    }
+    func downloadDidFail(name: String, error: Error) {
+        downloadedFileURL = nil
+        downloadMessage = "Download failed (\(name)): \(error.localizedDescription)"
+    }
+    func dismissDownloadMessage() {
+        downloadMessage = nil
+        downloadedFileURL = nil
+    }
     private var popupOpener: WKWebView?
     private let navigationHandler = WebViewNavigationHandler()
     private weak var accountStore: AccountStore?
@@ -408,7 +437,7 @@ final class WebViewManager: ObservableObject {
 /// - non-http(s) schemes are blocked, never handed to another app
 ///   mid-login. about:/blob:/data: load as before.
 /// Logging is host + decision only, never path/query/token.
-final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     /// Popups currently alive, tracked by identity. WKUIDelegate calls
     /// land on the main thread, so no actor hop is needed to consult
     /// this; WebViewManager owns the matching presentation state.
@@ -418,6 +447,27 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
 
     private static let navLog = Logger(subsystem: "com.fallahibagaskara.muse-switcher",
                                        category: "MuseSwitcherNav")
+    /// Progress observations for in-flight WKDownloads, by identity.
+    private var downloadProgress: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    private var downloadNames: [ObjectIdentifier: String] = [:]
+
+    /// File extensions that are downloads, not pages. An ordinary
+    /// external link to one of these used to be ejected to Safari,
+    /// where the file vanished into Safari's own download list (or
+    /// nowhere the user could find); keeping it in-app lets the
+    /// navigation-response policy turn it into a WKDownload instead.
+    private static let downloadExtensions: Set<String> = [
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "csv", "txt", "md", "json", "xml", "ics",
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "svg",
+        "mp3", "wav", "m4a", "mp4", "mov", "m4v",
+        "dmg", "pkg", "ipa", "apk", "exe", "msi"
+    ]
+    static func isDownloadURL(_ url: URL) -> Bool {
+        downloadExtensions.contains(url.pathExtension.lowercased())
+    }
+
     private func logNav(_ decision: String, host: String?) {
         Self.navLog.debug("decision=\(decision, privacy: .public) host=\(host ?? "", privacy: .public)")
     }
@@ -506,6 +556,14 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             decisionHandler(.cancel)
             return
         }
+        if navigationAction.shouldPerformDownload {
+            // The page/link explicitly asked for a download (download
+            // attribute): hand it to WKDownload, in whichever web view
+            // (account or popup) it was tapped.
+            logNav("download-action", host: url.host)
+            decisionHandler(.download)
+            return
+        }
         if isPopup(webView) {
             if Self.isMuseHost(url.host) {
                 // The popup landed back on muse.ai: the login finished
@@ -545,6 +603,14 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             // First hop of an armed sign-in: this IS the login leaving
             // for its IdP, whatever host that is this month.
             logNav("in-app-armed", host: url.host)
+            decisionHandler(.allow)
+            return
+        }
+        if Self.isDownloadURL(url) {
+            // A file, not a page: keep it in-app so the response policy
+            // below can turn it into a download saved to Files, instead
+            // of ejecting it to Safari where the user cannot find it.
+            logNav("in-app-download-link", host: url.host)
             decisionHandler(.allow)
             return
         }
@@ -624,6 +690,95 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
         popups.remove(webView)
         Task { @MainActor in
             WebViewManager.shared.dismissPopup(webView)
+        }
+    }
+
+    // MARK: - Downloads
+
+    /// A response WebKit cannot display (ZIP, most attachments), or one
+    /// the server marks Content-Disposition: attachment, becomes a
+    /// WKDownload instead of a dead navigation. This is the path a
+    /// chat attachment tap takes once the action policy lets it load.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let disposition = (navigationResponse.response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+        if !navigationResponse.canShowMIMEType || disposition.contains("attachment") {
+            logNav("download-response", host: navigationResponse.response.url?.host)
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    /// Destination: the app's Documents folder (visible in Files via
+    /// UIFileSharingEnabled), suggested filename sanitised, collisions
+    /// suffixed "name (2).ext" instead of overwriting.
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard let documents else {
+            completionHandler(nil)
+            return
+        }
+        var name = suggestedFilename
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name == "." || name == ".." { name = "download" }
+        var destination = documents.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            let ext = destination.pathExtension
+            let base = destination.deletingPathExtension().lastPathComponent
+            var counter = 2
+            repeat {
+                let candidate = ext.isEmpty ? "\(base) (\(counter))" : "\(base) (\(counter)).\(ext)"
+                destination = documents.appendingPathComponent(candidate)
+                counter += 1
+            } while FileManager.default.fileExists(atPath: destination.path)
+        }
+        let key = ObjectIdentifier(download)
+        downloadNames[key] = destination.lastPathComponent
+        let fileName = destination.lastPathComponent
+        downloadProgress[key] = download.progress.observe(\.fractionCompleted) { progress, _ in
+            let fraction = progress.fractionCompleted
+            Task { @MainActor in
+                WebViewManager.shared.downloadDidProgress(name: fileName, fraction: fraction)
+            }
+        }
+        Task { @MainActor in
+            WebViewManager.shared.downloadDidStart(name: fileName)
+        }
+        completionHandler(destination)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        downloadProgress.removeValue(forKey: key)?.invalidate()
+        let name = downloadNames.removeValue(forKey: key) ?? "download"
+        // The destination URL is not handed back here; rebuild it from
+        // the name we chose in decideDestinationUsing.
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        Task { @MainActor in
+            if let documents {
+                WebViewManager.shared.downloadDidFinish(
+                    fileURL: documents.appendingPathComponent(name))
+            }
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let key = ObjectIdentifier(download)
+        downloadProgress.removeValue(forKey: key)?.invalidate()
+        let name = downloadNames.removeValue(forKey: key) ?? "download"
+        Task { @MainActor in
+            WebViewManager.shared.downloadDidFail(name: name, error: error)
         }
     }
 }
