@@ -77,6 +77,82 @@ class WebViewManager(
         /** No chunk for this long = dead page; abort and clean up. */
         const val BLOB_TIMEOUT_MS = 5 * 60_000L
 
+        /**
+         * Blob capture, installed at document start (see newAccountWebView).
+         *
+         * Why: muse.ai chat attachments download through a blob: URL the
+         * page creates on click, and fetching that URL back from injected
+         * JS is refused in the field ("Failed to fetch", emulator
+         * 2026-12-13 — the page CSP connect-src does not allow blob:).
+         * So keep the Blob object itself: wrap URL.createObjectURL /
+         * revokeObjectURL and remember blobUrl -> Blob in page memory.
+         * The download script then streams the remembered Blob directly,
+         * no fetch of the URL involved. Revoke only schedules removal
+         * after a 60 s grace period (pages routinely revoke right after
+         * the click that starts the download), and the store is capped
+         * (5 blobs / 200 MB, oldest evicted) so a busy page cannot pin
+         * unbounded memory. Oversize blobs are remembered by size only,
+         * so the download can still refuse them honestly. Idempotent,
+         * and the original functions always run with their original
+         * receiver and return value — the page sees no behaviour change.
+         */
+        val BLOB_CAPTURE_SCRIPT = """
+            (() => {
+              try {
+                if (window.__msBlobCaptureInstalled) return;
+                if (!window.URL || typeof URL.createObjectURL !== 'function') return;
+                window.__msBlobCaptureInstalled = true;
+                const MAX_BLOBS = 5;
+                const MAX_BYTES = 200 * 1024 * 1024;
+                const GRACE_MS = 60000;
+                const store = { map: new Map(), total: 0 };
+                window.__msBlobStore = store;
+                const evict = () => {
+                  while (store.map.size > MAX_BLOBS || store.total > MAX_BYTES) {
+                    const oldest = store.map.keys().next().value;
+                    if (oldest === undefined) break;
+                    const entry = store.map.get(oldest);
+                    store.map.delete(oldest);
+                    if (entry && entry.blob) store.total -= entry.blob.size;
+                  }
+                };
+                const originalCreate = URL.createObjectURL;
+                const originalRevoke = URL.revokeObjectURL;
+                URL.createObjectURL = function (object) {
+                  const url = originalCreate.call(URL, object);
+                  try {
+                    if (object instanceof Blob) {
+                      if (object.size > MAX_BYTES) {
+                        store.map.set(url, { blob: null, size: object.size, type: object.type || '' });
+                      } else {
+                        store.map.set(url, { blob: object, size: object.size, type: object.type || '' });
+                        store.total += object.size;
+                      }
+                      evict();
+                    }
+                  } catch (_) {}
+                  return url;
+                };
+                if (typeof originalRevoke === 'function') {
+                  URL.revokeObjectURL = function (url) {
+                    try {
+                      if (store.map.has(url)) {
+                        setTimeout(() => {
+                          const entry = store.map.get(url);
+                          if (entry) {
+                            store.map.delete(url);
+                            if (entry.blob) store.total -= entry.blob.size;
+                          }
+                        }, GRACE_MS);
+                      }
+                    } catch (_) {}
+                    return originalRevoke.call(URL, url);
+                  };
+                }
+              } catch (_) {}
+            })();
+        """.trimIndent()
+
         fun isMuseHost(host: String?): Boolean {
             val h = host?.lowercase(Locale.ROOT).orEmpty()
             return h == "muse.ai" || h.endsWith(".muse.ai")
@@ -266,6 +342,17 @@ class WebViewManager(
                 view, scripts.quota,
                 setOf("https://muse.ai", "https://*.muse.ai")
             )
+            // Blob capture BEFORE any page script can create a download
+            // blob. All origins: a blob download can start on any page
+            // this account view shows (popup included, same construction
+            // path), and the wrapper is inert apart from remembering
+            // Blobs the page itself created. Without DOCUMENT_START_SCRIPT
+            // support, Client.onPageStarted injects it as a fallback —
+            // later, but still before a user tap creates an attachment
+            // blob in the normal chat flow.
+            WebViewCompat.addDocumentStartJavaScript(
+                view, BLOB_CAPTURE_SCRIPT, setOf("*")
+            )
         }
         view.webViewClient = Client(accountId)
         view.webChromeClient = Chrome(accountId)
@@ -353,7 +440,9 @@ class WebViewManager(
     //   begin(token, totalBytes, mimeType, suggestedName) -> Boolean
     //   chunk(token, base64)                              -> Boolean
     //   finish(token) / fail(token, message)
-    // The injected script fetches the blob in the page that created it,
+    // The injected script reads the Blob captured at createObjectURL
+    // time in the page that created it (fetching the blob: URL back is
+    // refused by muse.ai's CSP — verified in the field),
     // slices it (512 KB), and base64s each slice in 32 KB sub-pieces so
     // neither side ever holds the whole file as one string. Native
     // writes straight to the public Download collection (MediaStore on
@@ -423,10 +512,68 @@ class WebViewManager(
           const url = ${JSONObject.quote(url)};
           const MAX = $BLOB_MAX_BYTES;
           const CHUNK = 512 * 1024;
+          // Order matters. 1) The Blob captured at createObjectURL time
+          // (document-start wrapper) — no URL fetch, so page CSP cannot
+          // refuse it; this is the path that works on muse.ai, where
+          // fetch(blob:) is blocked. 2) data: URLs decoded directly.
+          // 3) XHR, then fetch, for blobs created before the wrapper was
+          // installed — both may be refused, hence last.
+          async function resolveBlob(target) {
+            try {
+              const store = window.__msBlobStore;
+              const entry = store && store.map ? store.map.get(target) : null;
+              if (entry) {
+                if (entry.blob) return entry.blob;
+                // Remembered oversize: report size without holding bytes.
+                return { size: entry.size, type: entry.type || '',
+                         slice: () => { throw new Error('oversize'); } };
+              }
+            } catch (_) {}
+            if (target.indexOf('data:') === 0) {
+              try {
+                const comma = target.indexOf(',');
+                if (comma > 0) {
+                  const meta = target.slice(5, comma);
+                  const isBase64 = /;base64$/i.test(meta);
+                  const mime = meta.replace(/;base64$/i, '') || 'text/plain';
+                  const data = target.slice(comma + 1);
+                  let bytes;
+                  if (isBase64) {
+                    const binary = atob(data);
+                    bytes = new Uint8Array(binary.length);
+                    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                  } else {
+                    bytes = new TextEncoder().encode(decodeURIComponent(data));
+                  }
+                  return new Blob([bytes], { type: mime });
+                }
+              } catch (_) {}
+            }
+            try {
+              const viaXhr = await new Promise((resolve, reject) => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', target, true);
+                xhr.responseType = 'blob';
+                xhr.onload = () => resolve(xhr.response);
+                xhr.onerror = () => reject(new Error('xhr failed'));
+                xhr.send();
+              });
+              if (viaXhr) return viaXhr;
+            } catch (_) {}
+            try {
+              const response = await fetch(target);
+              return await response.blob();
+            } catch (_) {}
+            return null;
+          }
           try {
             if (!bridge) throw new Error('download bridge missing');
-            const response = await fetch(url);
-            const blob = await response.blob();
+            const blob = await resolveBlob(url);
+            if (!blob) {
+              bridge.fail(token, 'Download failed: this file could not be read in-app. ' +
+                'Open the chat on desktop to save it.');
+              return;
+            }
             if (blob.size > MAX) {
               bridge.fail(token, 'File is too large to download in-app (' +
                 Math.round(blob.size / 1048576) + ' MB, limit ' +
@@ -955,6 +1102,14 @@ class WebViewManager(
             val where = if (popups[accountId] === view) "popup" else "main"
             Log.d(NAV_TAG, "decision=page-started where=$where host=${host ?: ""}")
             onHostChanged?.invoke(accountId, view, host)
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                // Fallback blob capture (see newAccountWebView): later
+                // than document start, but attachment blobs are created
+                // on the user's Download tap, long after page start, so
+                // the wrapper is in place by then in the normal flow.
+                // Idempotent, so repeat page starts are harmless.
+                view.evaluateJavascript(BLOB_CAPTURE_SCRIPT, null)
+            }
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
