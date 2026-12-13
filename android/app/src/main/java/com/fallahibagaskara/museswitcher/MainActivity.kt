@@ -798,17 +798,8 @@ class MainActivity : Activity() {
                 names.addView(ui.mutedLabel(
                     acc.email ?: if (acc.cookies.isNotEmpty()) "Login" else "Belum login", 12f))
                 r.addView(names, ui.lp(0, weight = 1f, start = 10))
-                val pctCol = ui.column()
-                pctCol.gravity = Gravity.END
-                val remaining = snap?.planRemainingPercent
-                if (remaining != null) {
-                    pctCol.addView(ui.label("$remaining%", 19f, ui.quotaColor(remaining), true))
-                    pctCol.addView(ui.mutedLabel("tersisa", 10f))
-                } else {
-                    pctCol.addView(ui.mutedLabel(
-                        if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f))
-                }
-                r.addView(pctCol)
+                r.addView(ui.mutedLabel(
+                    if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f))
                 inner.addView(r)
                 inner.addView(ui.spacer(8))
                 if (snap == null) {
