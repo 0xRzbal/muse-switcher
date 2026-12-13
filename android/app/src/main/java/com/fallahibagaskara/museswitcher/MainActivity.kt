@@ -670,18 +670,13 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(16))
         }
 
-        // Swipeable cards: Auto-approve, Group Chats and Backup in one
-        // horizontally swipeable row (Updates is NOT in here — it gets
-        // its own full-width row below, never swipeable). Account cards
-        // swipe the same way further down. Each card is narrower than
-        // the window (page padding 18dp a side), so one card shows in
-        // full and the next peeks in by ~24dp as a swipe hint.
-        // Titles live INSIDE the cards and every card is MATCH_PARENT
-        // tall in a WRAP_CONTENT row, so the row is exactly as tall as
-        // its tallest card and nothing is clipped vertically; the
-        // scroll view's small vertical padding (clipToPadding off)
-        // leaves room for the card shadow. Card inners are created
-        // here in display order and populated below, in code order.
+        // Fixed dashboard order: summary, Check for updates, Group
+        // Chats, search, swipeable account cards, Backup, then
+        // Auto-approve. Feature sections are static full-width cards;
+        // only account cards swipe sideways. Their inners are created
+        // here and populated below, then attached in display order.
+        // Account cards are narrower than the window (page padding
+        // 18dp a side), so one shows in full and the next peeks in.
         val configWidthDp = resources.configuration.screenWidthDp
         dashboardWidthDp = configWidthDp
         val screenDp = if (configWidthDp > 0) configWidthDp.toFloat()
@@ -689,52 +684,12 @@ class MainActivity : Activity() {
             resources.displayMetrics.density
         val carouselCardWidth = ui.dp(
             minOf(340f, (screenDp - 72f).coerceAtLeast(220f)).toInt())
-        fun carouselCard(inner: View, onClick: (() -> Unit)? = null): LinearLayout =
-            ui.cardView(inner, onClick).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    carouselCardWidth, ViewGroup.LayoutParams.MATCH_PARENT
-                ).apply { marginEnd = ui.dp(12) }
-            }
         val autoApproveInner = ui.column()
         val groupChatsInner = ui.column()
         val backupInner = ui.column()
-        val carouselRow = ui.row()
-        carouselRow.gravity = Gravity.TOP
-        carouselRow.clipChildren = false
-        carouselRow.addView(carouselCard(autoApproveInner))
-        carouselRow.addView(carouselCard(groupChatsInner) { show(Screen.Groups) })
-        carouselRow.addView(carouselCard(backupInner) { backupMenu() })
-        val cardsCarousel = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
-            clipChildren = false
-            setPadding(0, ui.dp(4), 0, ui.dp(4))
-            addView(carouselRow)
-        }
-        // Belt and braces for equal card heights: MATCH_PARENT in a
-        // horizontal LinearLayout already stretches to the tallest
-        // card; after the first layout, pin any shorter card to that
-        // height too. Feature-card content is static per dashboard
-        // build (toggles rebuild the screen), so this cannot clip.
-        carouselRow.post {
-            var tallest = 0
-            for (i in 0 until carouselRow.childCount) {
-                tallest = maxOf(tallest, carouselRow.getChildAt(i).height)
-            }
-            if (tallest > 0) {
-                for (i in 0 until carouselRow.childCount) {
-                    val child = carouselRow.getChildAt(i)
-                    val lp = child.layoutParams
-                    if (lp.height != tallest) {
-                        lp.height = tallest
-                        child.layoutParams = lp
-                    }
-                }
-            }
-        }
 
         // ---- Group Chats card (iOS DashboardView.groupChatsCard) ----
-        // Title inside the card (once), tile + description under it.
+        // Static full-width card under Check for updates.
         groupChatsInner.addView(ui.label("Group Chats", 17f, ui.text, true))
         groupChatsInner.addView(ui.spacer(12))
         val gcRow = ui.row()
@@ -811,13 +766,13 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(24))
         }
 
-        // Updates: its own full-width row, compact, never swipeable
-        // (the update banner itself stays at the top when shown).
+        // Check for updates: static full-width row (the update banner
+        // itself stays at the top when shown).
         addUpdatesSection(col)
         col.addView(ui.spacer(24))
 
-        // Auto-approve / Group Chats / Backup: swipe sideways.
-        col.addView(cardsCarousel)
+        // Group Chats: static full-width card.
+        col.addView(ui.cardView(groupChatsInner) { show(Screen.Groups) })
         col.addView(ui.spacer(24))
 
         if (store.accounts.isNotEmpty()) {
@@ -841,8 +796,8 @@ class MainActivity : Activity() {
             col.addView(accHead)
             col.addView(ui.spacer(12))
 
-            // Account cards swipe sideways like the feature cards:
-            // one card in full, the next peeking in. Search (above
+            // Account cards swipe sideways: one card in full, the
+            // next peeking in. Search (above
             // the row) filters them by name or email, case-insensitive,
             // in place — visibility toggles only, no dashboard rebuild,
             // so focus and keyboard stay put. Display only: account
@@ -964,7 +919,7 @@ class MainActivity : Activity() {
             applyAccountSearch()
         }
 
-        // ---- Auto-approve audit (title inside the card) ----
+        // ---- Auto-approve audit (populated here, attached last) ----
         val aaInner = autoApproveInner
         aaInner.addView(ui.label("Auto-approve", 17f, ui.text, true))
         aaInner.addView(ui.spacer(12))
@@ -1015,8 +970,7 @@ class MainActivity : Activity() {
         }
 
         // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
-        // Title and the unprotected-file note inside the card, so the
-        // whole section swipes as one piece and nothing is cut off.
+        // Static full-width card above Auto-approve.
         val bkInner = backupInner
         bkInner.addView(ui.label("Backup", 17f, ui.text, true))
         bkInner.addView(ui.spacer(12))
@@ -1032,6 +986,13 @@ class MainActivity : Activity() {
         bkInner.addView(ui.mutedLabel(
             "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
                 "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
+
+        // Backup, then Auto-approve last: both static full-width.
+        // (With no accounts, Group Chats already added the 24dp gap.)
+        if (store.accounts.isNotEmpty()) col.addView(ui.spacer(24))
+        col.addView(ui.cardView(backupInner) { backupMenu() })
+        col.addView(ui.spacer(24))
+        col.addView(ui.cardView(autoApproveInner))
 
         col.addView(ui.spacer(12))
         col.addView(ui.mutedLabel(

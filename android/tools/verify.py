@@ -458,23 +458,40 @@ check("update asset: off-repo .apk URL rejected",
                  "browser_download_url": "https://example.com/MuseSwitcher-1.7.7.apk"}],
                "1.7.7") is None)
 
-# ---------- dashboard swipe layout ----------
-# Updates: own full-width row, never in a swipe row. Auto-approve /
-# Group Chats / Backup: one swipe row, titles inside the cards, row
-# height = tallest card. Accounts: swipe row under the search bar,
-# filter toggles visibility in place (focus/keyboard untouched).
+# ---------- dashboard layout order ----------
+# Fixed order: summary, Check for updates, Group Chats, search,
+# swipeable account cards, Backup, Auto-approve last. Feature
+# sections are static full-width cards (no feature carousel);
+# only account cards swipe, under the search bar, with the filter
+# toggling visibility in place (focus/keyboard untouched).
 check("dashboard: Updates full-width outside swipe rows",
       "addUpdatesSection(col)" in main_kt
       and "updatesCol" not in main_kt
       and "carouselColumn" not in main_kt)
-check("dashboard: feature cards swipe, titles inside cards",
+check("dashboard: feature cards static, titles inside cards",
       all(x in main_kt for x in (
-          "carouselCard(autoApproveInner)",
-          "carouselCard(groupChatsInner)",
-          "carouselCard(backupInner)",
+          "col.addView(ui.cardView(groupChatsInner) { show(Screen.Groups) })",
+          "col.addView(ui.cardView(backupInner) { backupMenu() })",
+          "col.addView(ui.cardView(autoApproveInner))",
           'aaInner.addView(ui.label("Auto-approve"',
           'groupChatsInner.addView(ui.label("Group Chats"',
-          'bkInner.addView(ui.label("Backup"')))
+          'bkInner.addView(ui.label("Backup"'))
+      and "cardsCarousel" not in main_kt
+      and "carouselRow" not in main_kt
+      and "carouselCard(" not in main_kt)
+_dashboard_order = (
+    "col.addView(ui.heroCard(heroInner))",
+    "addUpdatesSection(col)",
+    "col.addView(ui.cardView(groupChatsInner) { show(Screen.Groups) })",
+    "col.addView(searchRow)",
+    "col.addView(accountsCarousel)",
+    "col.addView(ui.cardView(backupInner) { backupMenu() })",
+    "col.addView(ui.cardView(autoApproveInner))",
+)
+_dashboard_pos = [main_kt.find(x) for x in _dashboard_order]
+check("dashboard: order summary/updates/group/search/accounts/backup/auto-approve",
+      all(pos >= 0 for pos in _dashboard_pos)
+      and _dashboard_pos == sorted(_dashboard_pos))
 check("dashboard: account cards swipe under search, in-place filter",
       all(x in main_kt for x in (
           "val accountsCarousel = HorizontalScrollView(this)",

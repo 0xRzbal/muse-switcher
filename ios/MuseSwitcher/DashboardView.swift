@@ -55,15 +55,21 @@ struct DashboardView: View {
                     summaryCard
                         .padding(.horizontal, 16)
                 }
-                // Updates is NOT swipeable: its own full-width row,
-                // always fully visible. Only the three cards below
-                // it swipe sideways.
+                // Fixed dashboard order: summary, Check for updates,
+                // Group Chats, search, swipeable account cards,
+                // Backup, then Auto-approve. The feature sections are
+                // static full-width cards; only account cards swipe.
                 updatesSection
                     .padding(.horizontal, 16)
-                cardsCarousel
+                groupChatsCard
+                    .padding(.horizontal, 16)
                 if !store.accounts.isEmpty {
                     accountsSection
                 }
+                backupSection
+                    .padding(.horizontal, 16)
+                autoApproveSection
+                    .padding(.horizontal, 16)
             }
             .padding(.top, 8)
             .padding(.bottom, 32)
@@ -324,53 +330,6 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Cards carousel
-
-    /// Auto-approve, Group Chats and Backup in one horizontally
-    /// swipeable row. Each card is 86% of the scroll width, so the
-    /// next card peeks in at the screen edge as a hint that the row
-    /// swipes sideways; the scroll view itself is full-bleed (the
-    /// 16pt page inset is a scroll content margin, not padding
-    /// around the scroll view), so a peeking card is cut by the
-    /// screen edge, never mid-screen.
-    ///
-    /// Deliberately a plain HStack, NOT LazyHStack: a lazy stack
-    /// only measures the children it has realized, so the row height
-    /// was locked to the first (short) cards and the much taller
-    /// Auto-approve card was clipped vertically -- its keep-awake
-    /// toggle cut in half -- when swiped into view. With three
-    /// cards there is nothing to gain from laziness; HStack measures
-    /// every card up front, so the row is exactly as tall as the
-    /// tallest card and nothing is clipped. fixedSize(vertical:)
-    /// stops the outer vertical ScrollView from proposing a
-    /// compressed height to the row. Section titles live inside
-    /// their cards, so no title floats above the swipe row getting
-    /// cut at the edge.
-    private var cardsCarousel: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-                autoApproveSection
-                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                        length * 0.86
-                    }
-                groupChatsCard
-                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                        length * 0.86
-                    }
-                backupSection
-                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                        length * 0.86
-                    }
-            }
-            .scrollTargetLayout()
-            // Room for the card shadow inside the scroll bounds.
-            .padding(.vertical, 8)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .scrollTargetBehavior(.viewAligned)
-        .contentMargins(.horizontal, 16, for: .scrollContent)
-    }
-
     // MARK: - Group chats
 
     private var groupChatsCard: some View {
@@ -400,10 +359,7 @@ struct DashboardView: View {
                     .accessibilityHidden(true)
             }
             .padding(16)
-            // Stretch to the carousel row height (the tallest card)
-            // instead of leaving empty background under a short card;
-            // the icon/text stay vertically centred in the card.
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .appCard()
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
@@ -478,8 +434,7 @@ struct DashboardView: View {
     }
 
     /// The account cards swipe sideways, one full card plus the next
-    /// peeking in at the edge. Same construction as cardsCarousel and
-    /// for the same reason: a plain HStack measures every (filtered)
+    /// peeking in at the edge. A plain HStack measures every (filtered)
     /// card up front, so the row height is the tallest account card
     /// and no card is clipped vertically; a LazyHStack would lock
     /// the height to the first cards realized and cut taller cards
@@ -753,7 +708,7 @@ struct DashboardView: View {
             }
         }
         .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .appCard()
     }
 
@@ -851,11 +806,9 @@ struct DashboardView: View {
             Label("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included.", systemImage: "lock.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-
-            Spacer(minLength: 0)
         }
         .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .appCard()
     }
 
