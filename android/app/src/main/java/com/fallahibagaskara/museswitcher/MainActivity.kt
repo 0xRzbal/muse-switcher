@@ -839,7 +839,6 @@ class MainActivity : Activity() {
             }
         }
 
-        col.addView(ui.mutedLabel("Multi-Muse ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
         page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(24))
         val refresh = androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this)
