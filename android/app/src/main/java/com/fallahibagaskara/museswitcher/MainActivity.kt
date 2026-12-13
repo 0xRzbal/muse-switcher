@@ -412,6 +412,7 @@ class MainActivity : Activity() {
                 s = Screen.Dashboard
             }
         }
+        val prevScreen = screen
         screen = s
         threadMessages = null; threadScroll = null; threadComposer = null
         threadChips = null; threadActions = null
@@ -431,6 +432,7 @@ class MainActivity : Activity() {
             is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
         }
         // rzbal fork: two-tab shell (Chat / Grup) on the top-level screens.
+        val shown: View
         if (s == Screen.Dashboard || s == Screen.Groups) {
             val root = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -439,9 +441,25 @@ class MainActivity : Activity() {
             root.addView(view, LinearLayout.LayoutParams(ui.match, 0, 1f))
             root.addView(bottomNav(s == Screen.Groups))
             uiLayer.addView(root, FrameLayout.LayoutParams(ui.match, ui.match))
+            shown = root
         } else {
             uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
+            shown = view
         }
+        // rzbal fork: gentle screen transitions (forward slides in,
+        // back slides back, tab switches crossfade).
+        val topLevel = s == Screen.Dashboard || s == Screen.Groups
+        val prevTop = prevScreen == Screen.Dashboard || prevScreen == Screen.Groups
+        val dx = when {
+            topLevel && prevTop -> 0f
+            topLevel -> -ui.dp(28).toFloat()
+            else -> ui.dp(28).toFloat()
+        }
+        shown.alpha = 0f
+        shown.translationX = dx
+        shown.translationY = ui.dp(6).toFloat()
+        shown.animate().alpha(1f).translationX(0f).translationY(0f)
+            .setDuration(200).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         refreshAutoApproveWatch()
         syncWebLayer()
     }
