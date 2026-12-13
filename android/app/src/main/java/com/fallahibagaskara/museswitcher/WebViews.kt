@@ -1813,7 +1813,17 @@ class WebViewManager(
             quota.refresh(accountId, view)
             scope.launch {
                 delay(6000)
-                if (webViews[accountId] === view) quota.refresh(accountId, view)
+                if (webViews[accountId] === view) {
+                    quota.refresh(accountId, view)
+                    val raw = view.evalJs(AVATAR_SCRAPE_JS)
+                    val url = JsResult.asString(raw)?.trim().orEmpty()
+                    val acc = store.account(accountId)
+                    if (acc != null && url.startsWith("https://") && acc.avatarUrl != url) {
+                        acc.avatarUrl = url
+                        store.saveAccounts()
+                        onAvatarUpdated?.invoke(accountId)
+                    }
+                }
             }
             // rzbal fork: scrape the agent avatar image for account cards.
             scope.launch {
@@ -1821,10 +1831,16 @@ class WebViewManager(
                 if (webViews[accountId] !== view) return@launch
                 val raw = view.evalJs(AVATAR_SCRAPE_JS)
                 val url = JsResult.asString(raw)?.trim().orEmpty()
-                if (url.startsWith("https://")) {
-                    val acc = store.account(accountId)
-                    if (acc != null && acc.avatarUrl != url) {
+                val acc = store.account(accountId)
+                if (acc != null) {
+                    if (url.startsWith("https://") && acc.avatarUrl != url) {
                         acc.avatarUrl = url
+                        store.saveAccounts()
+                        onAvatarUpdated?.invoke(accountId)
+                    } else if (url.isEmpty() && acc.avatarUrl != null) {
+                        // Strict scrape found nothing: drop a possibly
+                        // wrong earlier pick rather than keep a bad image.
+                        acc.avatarUrl = null
                         store.saveAccounts()
                         onAvatarUpdated?.invoke(accountId)
                     }
@@ -1967,17 +1983,33 @@ class QuotaService(
 
 private const val AVATAR_SCRAPE_JS = """
 (() => { try {
+  const vw = window.innerWidth || 400;
+  const bad = /calendar|schedule|task|tour|gift|phone|icon|badge|logo|banner|promo/i;
   const imgs = [...document.querySelectorAll('img')].filter(i => i.src && /^https:/.test(i.src));
-  const cand = imgs.map(i => {
+  const cand = [];
+  for (const i of imgs) {
+    const src = i.currentSrc || i.src;
+    if (!/(fbcdn|scontent|cdninstagram|metacdn)/i.test(src)) continue;
     const r = i.getBoundingClientRect();
-    return { src: i.currentSrc || i.src, alt: (i.alt || ''), w: r.width, h: r.height, top: r.top,
-      cls: ((i.className || '') + ' ' + ((i.parentElement || {}).className || '')) };
-  }).filter(c => c.w >= 28 && c.h >= 28 && c.w <= 160 && c.h <= 160);
-  cand.sort((a, b) => {
-    const sa = (/avatar|profile|agent/i.test(a.cls + ' ' + a.alt) ? 2 : 0) + (a.top < 240 ? 1 : 0);
-    const sb = (/avatar|profile|agent/i.test(b.cls + ' ' + b.alt) ? 2 : 0) + (b.top < 240 ? 1 : 0);
-    return sb - sa;
-  });
+    if (r.width < 36 || r.height < 36 || r.width > 130 || r.height > 130) continue;
+    if (Math.abs(r.width - r.height) > r.width * 0.18) continue;
+    if (r.top > 220) continue;
+    const meta = ((i.alt || '') + ' ' + (i.className || '') + ' ' +
+      ((i.parentElement || {}).className || '') + ' ' + (i.getAttribute('aria-label') || ''));
+    if (bad.test(meta)) continue;
+    let score = 0;
+    const cx = r.left + r.width / 2;
+    if (Math.abs(cx - vw / 2) < vw * 0.28) score += 3;
+    if (/avatar|profile|agent/i.test(meta)) score += 3;
+    try {
+      const br = getComputedStyle(i).borderRadius || '';
+      if (/%|999/.test(br)) score += 2;
+      else if (parseFloat(br) >= r.width * 0.35) score += 2;
+    } catch (e) {}
+    if (r.top < 160) score += 1;
+    cand.push({ src, score });
+  }
+  cand.sort((a, b) => b.score - a.score);
   return cand.length ? cand[0].src : '';
 } catch (e) { return ''; } })()
 """

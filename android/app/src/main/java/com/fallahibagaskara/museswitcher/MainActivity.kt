@@ -707,7 +707,7 @@ class MainActivity : Activity() {
             setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         }
         fun tab(label: String, active: Boolean, target: Screen): View {
-            val b = ui.button(label, primary = active) { show(target) }
+            val b = ui.button(if (active) "\u25CF $label" else label, primary = active) { show(target) }
             return b
         }
         pill.addView(tab("Chat", !grupActive, Screen.Dashboard), ui.lp(0, weight = 1f, end = 6))
@@ -817,10 +817,10 @@ class MainActivity : Activity() {
                         lr.addView(ui.mutedLabel(
                             (snap.extraLabel ?: "Extra") + (tokens?.let { " · $it" } ?: ""), 11f),
                             ui.lp(0, weight = 1f))
-                        lr.addView(ui.label("$pct%", 11f, ui.quotaColor(pct), true))
+                        lr.addView(ui.label("$pct%", 11f, ui.extraColor(pct), true))
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
-                        inner.addView(ui.quotaBar(pct, 5))
+                        inner.addView(ui.quotaBar(pct, 5, ui.extraColor(pct)))
                     }
                     inner.addView(ui.spacer(6))
                     val caption = listOfNotNull(
@@ -1589,6 +1589,9 @@ class MainActivity : Activity() {
             val remaining = store.quota[acc.id]?.planRemainingPercent
             if (remaining != null) {
                 inner.addView(ui.label("$remaining%", 16f, ui.quotaColor(remaining), true))
+                store.quota[acc.id]?.extraRemainingPercent?.let { extra ->
+                    inner.addView(ui.label(" +$extra%", 13f, ui.extraColor(extra), true))
+                }
             }
             if (acc.id == currentId) {
                 inner.addView(ui.label(" \u2713", 16f, ui.accent, true))
@@ -2494,7 +2497,17 @@ class MainActivity : Activity() {
         for (group in store.groups) {
             val inner = ui.column()
             val r = ui.row()
-            r.addView(ui.gradientTile("\uD83D\uDC65", 44, 20f, 13))
+            val stack = android.widget.FrameLayout(this)
+            val memberAccs = group.members.mapNotNull { store.account(it.accountId) }.take(3)
+            memberAccs.forEachIndexed { i, mAcc ->
+                val av = ui.accountAvatar(mAcc, 30)
+                val lp = android.widget.FrameLayout.LayoutParams(ui.dp(30), ui.dp(30))
+                lp.leftMargin = ui.dp(i * 18)
+                stack.addView(av, lp)
+            }
+            stack.layoutParams = LinearLayout.LayoutParams(
+                ui.dp(30 + maxOf(0, memberAccs.size - 1) * 18), ui.dp(30))
+            r.addView(stack)
             val names = ui.column()
             names.addView(ui.label(group.name.ifEmpty { "Grup" }, 16f, ui.text, true))
             val memberNames = group.members.mapNotNull { store.account(it.accountId)?.name }
@@ -2628,7 +2641,9 @@ class MainActivity : Activity() {
         if (m.isUser) {
             r.addView(ui.label("Me", 14f, ui.accent, true), ui.lp(0, weight = 1f))
         } else {
-            r.addView(ui.avatar(m.senderName, m.colorHex ?: "#2462EA", 30))
+            val senderAcc = m.accountId?.let { store.account(it) }
+            if (senderAcc != null) r.addView(ui.accountAvatar(senderAcc, 30))
+            else r.addView(ui.avatar(m.senderName, m.colorHex ?: "#2462EA", 30))
             var head = "  " + m.senderName
             m.stageLabel?.let { head += " · $it" }
             if (m.autoRouted) head += " · @Muse"

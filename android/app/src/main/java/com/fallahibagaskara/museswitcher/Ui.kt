@@ -51,10 +51,20 @@ class Ui(val activity: Activity) {
     val indigo = heroStart
 
     /** Quota color by how much is LEFT (iOS AppTheme.quotaColor): red <= 10, orange <= 30, else green. */
+    /** Free-plan bar color scale. */
     fun quotaColor(remainingPercent: Int): Int = when {
         remainingPercent <= 10 -> Color.parseColor("#EF4444")
-        remainingPercent <= 30 -> Color.parseColor("#F59E0B")
+        remainingPercent <= 25 -> Color.parseColor("#F97316")
+        remainingPercent <= 45 -> Color.parseColor("#F59E0B")
+        remainingPercent <= 65 -> Color.parseColor("#84CC16")
         else -> Color.parseColor("#22C55E")
+    }
+
+    /** Extra-tokens bar color scale (violet family, distinct from plan). */
+    fun extraColor(remainingPercent: Int): Int = when {
+        remainingPercent <= 10 -> Color.parseColor("#F472B6")
+        remainingPercent <= 30 -> Color.parseColor("#C084FC")
+        else -> Color.parseColor("#8B5CF6")
     }
 
     /** "5 min ago", "2 hr ago", "yesterday" — Android mirror of iOS
@@ -204,6 +214,7 @@ class Ui(val activity: Activity) {
                 scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL; setColor(line)
+                    setStroke(dp(2), try { Color.parseColor(acc.colorHex) } catch (e: Exception) { accent })
                 }
                 clipToOutline = true
             }
@@ -260,7 +271,7 @@ class Ui(val activity: Activity) {
 
     /** Quota bar: remaining percent, filled with what is LEFT, colored
      *  like iOS (green > 30, orange > 10, red below). */
-    fun quotaBar(remainingPercent: Int, heightDp: Int = 8): View = object : View(activity) {
+    fun quotaBar(remainingPercent: Int, heightDp: Int = 8, colorOverride: Int? = null): View = object : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: Canvas) {
             val r = height / 2f
@@ -268,7 +279,7 @@ class Ui(val activity: Activity) {
             canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
             val pct = remainingPercent.coerceIn(0, 100)
             if (pct == 0) return
-            paint.color = quotaColor(pct)
+            paint.color = colorOverride ?: quotaColor(pct)
             val w = maxOf(height.toFloat(), width * pct / 100f)
             canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
         }
