@@ -119,15 +119,26 @@ struct ContentView: View {
                 PopupWebView(popup: popup)
             }
         }
+        // Keep-awake reminder pill. It sits BELOW the navigation bar
+        // (44pt inline bar + gap), not on top of it: at the very top it
+        // covered the back button and the account-switch pill and ate
+        // their taps. It is also non-interactive, so even where it
+        // overlaps page content every tap passes through to the page,
+        // the back button, and the switch pill underneath.
         .overlay(alignment: .top) {
             if keepAwake && scenePhase == .active {
                 Text("☀️ Keep-awake on — screen stays on for auto-approve")
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(.orange.opacity(0.9), in: Capsule())
                     .foregroundStyle(.white)
-                    .padding(.top, 4)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 54)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Keep-awake on, screen stays on for auto-approve")
             }
         }
         // Download banner: progress, then "Saved …" with a Share button

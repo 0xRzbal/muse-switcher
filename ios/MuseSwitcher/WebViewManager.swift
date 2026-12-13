@@ -1091,8 +1091,13 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
 
 /// The auto-approve watcher, identical to Android's
 /// assets/auto-approve.js (keep the two copies in sync): per-account
-/// OFF / Filtered / Full, exact one-time Allow/Approve labels on
-/// standard approval cards, "Always allow" never clicked in any mode.
+/// OFF / Filtered / Full, exact one-time Allow/Approve labels — or
+/// exact publish-action labels ("Post photo", "Publish now", "Share",
+/// "Upload", 发布/上传/分享...) inside a vetted publish-approval card
+/// (paired "Don't post"-style negative, approval wording, publish
+/// context) — on standard approval cards; an ordinary composer
+/// Post/Publish/Share button is never clicked, and "Always allow" is
+/// never clicked in any mode.
 /// Filtered refuses danger cards (payment, sending mail/messages to a
 /// person, delete-purpose cards, passwords/security, ambiguous cards)
 /// but publishing/posting/uploading/scheduling content is not danger,
@@ -1135,10 +1140,17 @@ enum AutoApproveScript {
     // The click rule is deliberately narrow — when in doubt, do nothing
     // and let the human decide. Both modes:
     // - muse.ai top frame only;
-    // - the button label is exactly a one-time "Allow" / "Approve"
-    //   (never "Always allow" — a permanent grant is never auto-clicked,
-    //   not even in Full — and never "Confirm", "Continue",
-    //   "Authorize"...);
+    // - the button label is exactly a one-time "Allow" / "Approve", or
+    //   exactly a publish action ("Post photo", "Publish now", "Share",
+    //   "Upload", 发布/发帖/上传/分享...) on a card that clearly asks
+    //   approval to publish/post/share/upload (paired "Don't post"-
+    //   style negative, approval wording, publish context in the card
+    //   text beyond the buttons themselves — see vetApprovalScope).
+    //   An ordinary Post/Publish/Share button in a composer or page UI
+    //   has none of that pairing and is never clicked, and neither is
+    //   "Send". Never "Always allow" — a permanent grant is never
+    //   auto-clicked, not even in Full — and never "Confirm",
+    //   "Continue", "Authorize"...;
     // - it sits in a standard approval scope (dialog / permission /
     //   approval card, a "Needs review" sheet, or a small inline
     //   tool-approval card anywhere in the document, portals included)
@@ -1158,7 +1170,8 @@ enum AutoApproveScript {
     // WoopSocial media-upload card that says "then remove the content
     // folder" is exactly that case).
     // Full skips the danger check entirely: every standard one-time
-    // Allow/Approve card is clicked whatever the task — payment,
+    // Allow/Approve (or vetted publish-action) card is clicked
+    // whatever the task — payment,
     // deleting and password cards included. The user picks Full
     // explicitly per account, with a warning; it is never the default
     // and an account that was simply ON before modes existed stays
@@ -1178,24 +1191,57 @@ enum AutoApproveScript {
     const DELETE_RE = /删除|移除|清空|\bdelete\b|\bremove\b|\berase\b|\bwipe\b|\btrash\b|\bpurge\b|\bdestroy\b/i;
     // Content publishing is the job these accounts run; never danger.
     const PUBLISH_RE = /发布|上传|帖子|发帖|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed)?\b|\bposts\b|\bupload(?:ing|ed|s)?\b|\bschedul(?:e|ing|ed)\b|media[_ ]uploads?|posts[_ ]create/i;
+    // Publish-action approval cards ("Allow Strider to post this photo
+    // on Instagram?" [Post photo] [Don't post]) label the affirmative
+    // with the action, not "Allow". A publish label is only clickable
+    // when the card text AROUND the buttons (button-label lines are
+    // stripped before testing, so a button can never supply its own
+    // justification) is publish/post/share/upload context — PUBLISH_RE
+    // above deliberately stays share-free for the danger check, so
+    // this context test has its own regex including share/分享.
+    const PUBLISH_CONTEXT_RE = /发布|发帖|上传|分享|帖子|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed|s)?\b|\bupload(?:ing|ed|s)?\b|\bshar(?:e|ing|ed)\b/i;
+    const ALLOW_TO_PUBLISH_RE = /\ballow\s+.{0,40}?\bto\s+(?:post|publish|share|upload)\b/i;
     // A card whose main purpose is deleting: the request itself says
     // "allow X to delete/remove ...", or the MCP tool name is a delete
     // tool (files_delete, delete_file, ...). A delete word buried in a
     // publish/upload task description matches neither.
     const DELETE_PRIMARY_RE = /\ballow\s+.{0,40}?\bto\s+(?:delete|remove|erase|wipe|trash|purge|destroy)\b|(?:^|[\s:：])(?:delete|remove|erase|wipe|trash|purge)_[a-z]|[a-z]_(?:delete|remove|erase|wipe|trash|purge)(?:\b|_)/i;
     const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
-    // Clickable labels: one-time allow/approve ONLY, exact match.
-    // "Always allow" is absent on purpose and stays manual in Full too.
+    // Publish cards use a stricter prompt: bare "confirm" does not
+    // qualify, so a regular "Confirm share?" dialog stays manual.
+    const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+    // Clickable labels, exact match only: one-time allow/approve, plus
+    // publish actions (clickable ONLY inside a vetted publish-approval
+    // card, see vetApprovalScope). "Always allow" is absent on purpose
+    // and stays manual in Full too; "Send" is absent too.
     const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
+    const PUBLISH_BTN_RE = /^(?:post|post photo|post video|post now|publish|publish now|publish post|share|share now|upload|upload now|发布|立即发布|发帖|上传|分享)$/i;
     // Detection-only labels (pending-approval badge): broader on purpose.
     // Nothing in this list is ever auto-clicked unless it also matches
-    // SINGLE_APPROVE_BTN_RE above.
+    // SINGLE_APPROVE_BTN_RE above (publish labels are detected via
+    // PUBLISH_BTN_RE + publish context instead, never via this list).
     const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
-    const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|deny|decline|reject|don't allow|do not allow|cancel|never)$/i;
+    // Paired negatives, including the publish-card forms ("Don't post"
+    // and friends). A negative alone never clicks anything; it only
+    // completes the approval-card shape vetApprovalScope requires.
+    const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|不发布|不要发布|不发帖|不要发帖|不上传|不要上传|不分享|不要分享|deny|decline|reject|don['’]t allow|do not allow|don['’]t post|do not post|don['’]t publish|do not publish|don['’]t share|do not share|don['’]t upload|do not upload|not now|cancel|never)$/i;
     const clickedAt = new WeakMap();
     const clickTimes = [];
     let lastPanelOpenAt = 0;
     const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+    // Publish context in the card text with button-label lines removed:
+    // "Allow X to post this photo on Instagram?" qualifies from its
+    // title, while a bare composer whose only publish words are its
+    // own Post/Cancel buttons does not.
+    const cardContext = (txt, btns) => {
+      const labels = new Set((btns || []).map((b) => getLbl(b).toLowerCase()));
+      return txt.split(/\n+/).map((line) => line.trim())
+        .filter((line) => line && !labels.has(line.toLowerCase())).join('\n');
+    };
+    const hasPublishContext = (txt, btns) => {
+      const ctx = cardContext(txt, btns);
+      return PUBLISH_CONTEXT_RE.test(ctx) || ALLOW_TO_PUBLISH_RE.test(ctx);
+    };
     const isDanger = (txt) => {
       // Full mode: no danger check at all (the exact-label, scope,
       // no-form, cooldown and rate-cap rules still apply).
@@ -1244,8 +1290,23 @@ enum AutoApproveScript {
       if (btns.length < 2 || btns.length > 8) return null;
       if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) return null;
       const singles = btns.filter((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
-      if (singles.length !== 1) return null;
-      return singles[0];
+      const publishes = btns.filter((b) => PUBLISH_BTN_RE.test(getLbl(b)));
+      // Exactly one affirmative in total: Allow/Approve XOR one publish
+      // action. Two affirmatives (Allow + Post photo, Post + Share...)
+      // are ambiguous and stay manual.
+      if (singles.length + publishes.length !== 1) return null;
+      // A publish label additionally needs BOTH approval wording and
+      // publish context in the card text around the buttons — not in
+      // button labels, so an unrelated "Approvals" nav button caught
+      // in a wide ancestor scope can never turn a composer Post/Cancel
+      // pair into an approval card. (Paired negative + no form fields
+      // were already required above for every card.)
+      if (publishes.length === 1) {
+        const ctx = cardContext(txt, btns);
+        if (!PUBLISH_PROMPT_RE.test(ctx)) return null;
+        if (!PUBLISH_CONTEXT_RE.test(ctx) && !ALLOW_TO_PUBLISH_RE.test(ctx)) return null;
+      }
+      return singles[0] || publishes[0];
     };
     const findApprovalTarget = () => {
       const host = (location.hostname || '').toLowerCase();
@@ -1259,16 +1320,18 @@ enum AutoApproveScript {
         if (hit) return hit;
       }
       // Inline tool-approval card or "Needs review" sheet: start from an
-      // exact one-time Allow/Approve button anywhere in the document
+      // exact one-time Allow/Approve (or publish-action) button
+      // anywhere in the document
       // (chat stream, global Approvals panel, portal sheet at the end
       // of body — the old scan only looked inside <main>, so a sheet
       // rendered outside it was never even seen) and walk up to the
       // smallest ancestor that also holds a reject button. The ancestor
       // must still pass every vetting rule above, text cap included, so
       // a whole message quoting an approval can never qualify.
-      const singles = Array.from(document.querySelectorAll('button, [role="button"]'))
-        .filter((b) => isClickable(b) && SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
-      for (const btn of singles) {
+      const affirmatives = Array.from(document.querySelectorAll('button, [role="button"]'))
+        .filter((b) => isClickable(b)
+          && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
+      for (const btn of affirmatives) {
         let parent = btn.parentElement;
         for (let depth = 0; depth < 8 && parent && parent !== document.body; depth++) {
           const hit = vetApprovalScope(parent, 2500);
@@ -1289,7 +1352,12 @@ enum AutoApproveScript {
         const txt = (box.innerText || box.textContent || '').trim();
         if (!txt || txt.length > 3000 || !PROMPT_RE.test(txt)) continue;
         const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
-        if (btns.some((b) => APPROVE_BTN_RE.test(getLbl(b))) && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+        // A waiting publish card counts as pending too (same publish-
+        // context guard as clicking, so a composer Post/Cancel pair in
+        // a dialog-shaped box is not mistaken for an approval).
+        const isApprove = (b) => APPROVE_BTN_RE.test(getLbl(b))
+          || (PUBLISH_BTN_RE.test(getLbl(b)) && hasPublishContext(txt, btns));
+        if (btns.some(isApprove) && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
           return true;
         }
       }
@@ -1297,14 +1365,16 @@ enum AutoApproveScript {
       const mainEl = document.querySelector('main, [role="main"]');
       if (mainEl) {
         const approveBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
-          .filter((b) => !b.disabled && isNotHidden(b) && APPROVE_BTN_RE.test(getLbl(b)));
+          .filter((b) => !b.disabled && isNotHidden(b)
+            && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
         for (const ab of approveBtns) {
           let parent = ab.parentElement;
           for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
             const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
             if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
               const ctxTxt = (parent.innerText || parent.textContent || '').trim();
-              if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt)) {
+              if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt)
+                  && (!PUBLISH_BTN_RE.test(getLbl(ab)) || hasPublishContext(ctxTxt, siblingBtns))) {
                 return true;
               }
             }
@@ -1329,7 +1399,7 @@ enum AutoApproveScript {
       const target = cands.find((b) => {
         const lbl = getLbl(b);
         const aria = b.getAttribute('aria-label') || '';
-        if (SINGLE_APPROVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
+        if (SINGLE_APPROVE_BTN_RE.test(lbl) || PUBLISH_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
         return /^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
           || /\bapprovals?\b/i.test(aria);
       });

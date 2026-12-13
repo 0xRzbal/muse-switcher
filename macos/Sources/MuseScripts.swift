@@ -631,7 +631,15 @@ enum MuseScripts {
         // - muse.ai top frame only;
         // - the button label is exactly a one-time "Allow" / "Approve"
         //   (never "Always allow" — a permanent grant is never clicked,
-        //   not even in Full — nor "Confirm"/"Continue"/"Authorize"...);
+        //   not even in Full — nor "Confirm"/"Continue"/"Authorize"...),
+        //   or exactly a publish-action label ("Post photo", "Publish",
+        //   "Share", "Upload", ...) on a card that also carries its
+        //   negative pair ("Don't post", "Not now", "Cancel", ...),
+        //   exactly one affirmative button in total, an approval-style
+        //   prompt and publish/post/upload/share context in the card
+        //   text outside the buttons — so an ordinary Post/Share/Upload
+        //   button in the regular muse.ai UI is never clicked, and
+        //   "Send" is deliberately not a publish label;
         // - it sits in a standard approval scope (dialog / permission /
         //   approval card / Approvals panel, or a small inline
         //   tool-approval card) that also offers a Deny/Reject/Cancel
@@ -657,14 +665,33 @@ enum MuseScripts {
         const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
         // Clickable labels: one-time allow/approve ONLY, exact match.
         const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
+        // Publish-action affirmative labels, exact match only. These are
+        // clicked ONLY under the extra guards in vetApprovalScope (paired
+        // negative, single affirmative, approval prompt, publish context,
+        // no form fields); a bare Post/Share/Upload in the regular UI
+        // never qualifies. "Send" is not in here on purpose.
+        const PUBLISH_BTN_RE = /^(?:post|post photo|post video|post now|publish|publish now|publish post|share|share now|upload|upload now|发布|立即发布|发帖|上传|分享)$/i;
+        // Approval prompt required for a publish label: PROMPT_RE minus a
+        // bare "confirm"/"需要确认" (a regular "Confirm share?" dialog must
+        // not qualify), plus publish-question phrasing.
+        const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+        // Publish/post/upload/share context, judged on card text with the
+        // button-label lines removed so the buttons alone cannot supply it.
+        const PUBLISH_LABEL_CTX_RE = /发布|发帖|上传|分享|\bpublish\w*\b|\bupload\w*\b|\bpost(?:s|ing|ed)?\b|\bshar(?:e|es|ed|ing)\b/i;
         // Detection-only labels (pending-approval badge): broader on purpose.
         // Nothing in this list is ever auto-clicked unless it also matches
         // SINGLE_APPROVE_BTN_RE above.
         const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
-        const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|deny|decline|reject|don't allow|do not allow|cancel|never)$/i;
+        const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|(?:暂不|不要|不)(?:发布|发帖|上传|分享)|deny|decline|reject|don't (?:allow|post|publish|share|upload)|do not (?:allow|post|publish|share|upload)|not now|cancel|never)$/i;
         const clickedAt = new WeakMap();
         const clickTimes = [];
-        const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+        const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
+        const publishCtxOf = (txt, btns) => {
+          const lbls = new Set(btns.map(getLbl));
+          const ctx = txt.split(/\n+/).map((s) => s.trim().replace(/[‘’]/g, "'").replace(/\s+/g, ' '))
+            .filter((s) => s && !lbls.has(s)).join('\n').replace(/_/g, ' ');
+          return PUBLISH_LABEL_CTX_RE.test(ctx);
+        };
         // Hard danger (Filtered): anywhere on the card, title or
         // description, this stays manual. Publishing/posting/uploading/
         // scheduling content is deliberately NOT in here any more.
@@ -718,7 +745,7 @@ enum MuseScripts {
           const publishCtx = PUBLISH_RE.test(head);
           if (!publishCtx && DELETE_RE.test(norm)) return true;
           if (SEND_TO_PEOPLE_RE.test(norm)) return true;
-          if (!publishCtx && /\bshare with\b/i.test(norm)) return true;
+          if (!publishCtx && (/\bshare\b[^.\n]{0,40}\bwith\b/i.test(norm) || /分享给/.test(norm))) return true;
           return false;
         };
         const isNotHidden = (el) => {
@@ -737,7 +764,7 @@ enum MuseScripts {
         // One approval scope -> the single vetted button, or null.
         const vetApprovalScope = (box, maxText) => {
           const txt = (box.innerText || box.textContent || '').trim();
-          if (!txt || txt.length > maxText || !PROMPT_RE.test(txt) || isDanger(box, txt)) return null;
+          if (!txt || txt.length > maxText || isDanger(box, txt)) return null;
           // A card with fields is a form (credentials, amounts, recipients),
           // never a plain tool approval.
           if (box.querySelector('input, textarea, select, [contenteditable="true"]')) return null;
@@ -745,7 +772,13 @@ enum MuseScripts {
           if (btns.length < 2 || btns.length > 6) return null;
           if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) return null;
           const singles = btns.filter((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
-          if (singles.length !== 1) return null;
+          const publishBtns = btns.filter((b) => PUBLISH_BTN_RE.test(getLbl(b)));
+          if (singles.length + publishBtns.length !== 1) return null;
+          if (publishBtns.length === 1) {
+            if (!PUBLISH_PROMPT_RE.test(txt) || !publishCtxOf(txt, btns)) return null;
+            return publishBtns[0];
+          }
+          if (!PROMPT_RE.test(txt)) return null;
           return singles[0];
         };
         const findApprovalTarget = () => {
@@ -760,14 +793,15 @@ enum MuseScripts {
             if (hit) return hit;
           }
           // Inline tool-approval card in the chat stream: start from an
-          // exact one-time Allow/Approve button and walk up to the smallest
+          // exact one-time Allow/Approve or publish-action button and walk
+          // up to the smallest
           // ancestor that also holds a reject button. The ancestor must
           // still pass every vetting rule above, text cap included, so a
           // whole message quoting an approval can never qualify.
           const mainEl = document.body;
           if (mainEl) {
             const singles = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
-              .filter((b) => isClickable(b) && SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
+              .filter((b) => isClickable(b) && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
             for (const btn of singles) {
               let parent = btn.parentElement;
               for (let depth = 0; depth < 6 && parent && parent !== document.body; depth++) {
@@ -788,9 +822,17 @@ enum MuseScripts {
           for (const box of scopes) {
             if (!isNotHidden(box)) continue;
             const txt = (box.innerText || box.textContent || '').trim();
-            if (!txt || txt.length > 3000 || !PROMPT_RE.test(txt)) continue;
+            if (!txt || txt.length > 3000) continue;
             const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
-            if (btns.some((b) => APPROVE_BTN_RE.test(getLbl(b))) && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+            if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) continue;
+            if (PROMPT_RE.test(txt) && btns.some((b) => APPROVE_BTN_RE.test(getLbl(b)))) {
+              return true;
+            }
+            // A textarea/contenteditable means a composer/editor, not a
+            // waiting approval card, so it never badges as pending publish.
+            if (PUBLISH_PROMPT_RE.test(txt) && publishCtxOf(txt, btns)
+              && !box.querySelector('textarea, [contenteditable="true"]')
+              && btns.some((b) => PUBLISH_BTN_RE.test(getLbl(b)))) {
               return true;
             }
           }
@@ -798,14 +840,19 @@ enum MuseScripts {
           const mainEl = document.querySelector('main, [role="main"]');
           if (mainEl) {
             const approveBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
-              .filter((b) => !b.disabled && isNotHidden(b) && APPROVE_BTN_RE.test(getLbl(b)));
+              .filter((b) => !b.disabled && isNotHidden(b)
+                && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
             for (const ab of approveBtns) {
               let parent = ab.parentElement;
               for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
                 const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
                 if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
                   const ctxTxt = (parent.innerText || parent.textContent || '').trim();
-                  if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt)) {
+                  const promptOk = PUBLISH_BTN_RE.test(getLbl(ab))
+                    ? (PUBLISH_PROMPT_RE.test(ctxTxt) && publishCtxOf(ctxTxt, siblingBtns)
+                      && !parent.querySelector('textarea, [contenteditable="true"]'))
+                    : PROMPT_RE.test(ctxTxt);
+                  if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && promptOk) {
                     return true;
                   }
                 }
