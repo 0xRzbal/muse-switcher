@@ -2635,51 +2635,70 @@ class MainActivity : Activity() {
     }
 
     private fun messageView(groupId: String, m: GroupChatMessage): View {
-        val inner = ui.column()
-        val r = ui.row()
-        if (m.isUser) {
-            r.addView(ui.label("Me", 14f, ui.accent, true), ui.lp(0, weight = 1f))
-        } else {
-            val senderAcc = m.accountId?.let { store.account(it) }
-            if (senderAcc != null) r.addView(ui.accountAvatar(senderAcc, 30))
-            else r.addView(ui.avatar(m.senderName, m.colorHex ?: "#2462EA", 30))
-            var head = "  " + m.senderName
-            m.stageLabel?.let { head += " · $it" }
-            if (m.autoRouted) head += " · @Muse"
-            r.addView(ui.label(head, 14f, ui.text, true), ui.lp(0, weight = 1f))
-            val statusColor = when (m.status) {
-                GroupChatStatus.DONE -> ui.muted
-                GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN,
-                GroupChatStatus.TIMED_OUT -> ui.danger
-                else -> ui.accent
-            }
-            r.addView(ui.label(m.status.label, 12f, statusColor, true))
-        }
-        inner.addView(r)
         val progress = engine.progressByMessage[m.id]
+        if (m.isUser) {
+            // Own messages: blue bubble on the right.
+            val row = ui.row()
+            row.gravity = Gravity.BOTTOM
+            row.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
+            val bubble = ui.column()
+            bubble.background = ui.bubbleBg(mine = true)
+            bubble.setPadding(ui.dp(13), ui.dp(9), ui.dp(13), ui.dp(9))
+            bubble.addView(ui.label(m.content, 14.5f, android.graphics.Color.WHITE)
+                .apply { setTextIsSelectable(true) })
+            bubble.setOnLongClickListener { messageMenu(groupId, m); true }
+            row.addView(bubble, ui.lp(0, weight = 4f))
+            row.addView(ui.gradientTile("\uD83D\uDC64", 30, 15f, 9), ui.lp(ui.wrap, start = 8))
+            return row
+        }
+        // Agent messages: avatar + name on the left, bubble beside it.
+        val row = ui.row()
+        row.gravity = Gravity.TOP
+        val senderAcc = m.accountId?.let { store.account(it) }
+        if (senderAcc != null) row.addView(ui.accountAvatar(senderAcc, 30))
+        else row.addView(ui.avatar(m.senderName, m.colorHex ?: "#2462EA", 30))
+        val col = ui.column()
+        val head = ui.row()
+        head.addView(ui.label(m.senderName, 13f, ui.text, true))
+        head.addView(ui.badge("Muse", true), ui.lp(ui.wrap, start = 6))
+        m.stageLabel?.let { head.addView(ui.mutedLabel(" · $it", 11f)) }
+        if (m.autoRouted) head.addView(ui.mutedLabel(" · @Muse", 11f))
+        head.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
+        val statusColor = when (m.status) {
+            GroupChatStatus.DONE -> ui.muted
+            GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN,
+            GroupChatStatus.TIMED_OUT -> ui.danger
+            else -> ui.accent
+        }
+        head.addView(ui.label(m.status.label, 11f, statusColor, true))
+        col.addView(head)
+        col.addView(ui.spacer(4))
+        val bubble = ui.column()
+        bubble.background = ui.bubbleBg(mine = false)
+        bubble.setPadding(ui.dp(13), ui.dp(9), ui.dp(13), ui.dp(9))
         if (m.content.isNotEmpty()) {
-            inner.addView(ui.spacer(6))
-            inner.addView(ui.label(m.content, 14f).apply { setTextIsSelectable(true) })
-        } else if (!m.isUser && !m.status.isTerminal) {
-            inner.addView(ui.spacer(6))
-            inner.addView(ui.mutedLabel(progress ?: when (m.status) {
-                GroupChatStatus.QUEUED -> "Queued — starts when a slot frees up."
-                else -> "Working…"
+            bubble.addView(ui.label(m.content, 14.5f).apply { setTextIsSelectable(true) })
+        } else if (!m.status.isTerminal) {
+            bubble.addView(ui.mutedLabel(progress ?: when (m.status) {
+                GroupChatStatus.QUEUED -> "Antre — mulai saat slot kosong."
+                else -> "Lagi kerja…"
             }, 13f))
         }
         m.error?.let {
-            inner.addView(ui.spacer(6))
-            inner.addView(ui.label(it, 13f, ui.danger))
+            if (m.content.isNotEmpty()) bubble.addView(ui.spacer(6))
+            bubble.addView(ui.label(it, 13f, ui.danger))
         }
-        val card = ui.cardView(inner)
-        card.setOnLongClickListener { messageMenu(groupId, m); true }
-        if (!m.isUser && m.status in listOf(
+        bubble.setOnLongClickListener { messageMenu(groupId, m); true }
+        col.addView(bubble)
+        row.addView(col, ui.lp(0, weight = 1f, start = 8))
+        if (m.status in listOf(
                 GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT)
         ) {
             val wrapCol = ui.column()
-            wrapCol.addView(card)
+            wrapCol.addView(row)
             wrapCol.addView(ui.spacer(6))
             val r2 = ui.row()
+            r2.addView(ui.spacer(0), ui.lp(ui.dp(38)))
             r2.addView(ui.button("Retry") {
                 engine.retry(groupId, m.id)?.let { alert("Not retried", it) }
             }, ui.lp(0, weight = 1f, end = 8))
@@ -2689,7 +2708,7 @@ class MainActivity : Activity() {
             wrapCol.addView(r2)
             return wrapCol
         }
-        return card
+        return row
     }
 
     private fun messageMenu(groupId: String, m: GroupChatMessage) {

@@ -149,6 +149,18 @@ class Ui(val activity: Activity) {
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
         }
 
+    /** Chat bubble background: rounded with a small tail corner. */
+    fun bubbleBg(mine: Boolean): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(if (mine) accent else card)
+        val r = dp(18).toFloat(); val t = dp(4).toFloat()
+        cornerRadii = if (mine)
+            floatArrayOf(r, r, r, r, t, t, r, r)
+        else
+            floatArrayOf(r, r, r, r, r, r, t, t)
+        if (!mine) setStroke(dp(1), line)
+    }
+
     /** Small caps section heading. */
     fun sectionLabel(s: String): TextView = TextView(activity).apply {
         text = s.uppercase(); textSize = 11f
