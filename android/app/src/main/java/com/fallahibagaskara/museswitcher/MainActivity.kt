@@ -753,14 +753,11 @@ class MainActivity : Activity() {
             empty.addView(ui.textButton("Import backup") { pickImportFile() })
             col.addView(ui.cardView(empty))
         } else {
-            // Accounts header.
             val accHead = ui.row()
-            accHead.addView(ui.label("Akun", 17f, ui.text, true))
-            accHead.addView(ui.countPill("$n"), ui.lp(ui.wrap, start = 8))
             accHead.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
             accHead.addView(ui.textButton("Kelola") { manageSelected.clear(); show(Screen.Manage) })
             col.addView(accHead)
-            col.addView(ui.spacer(12))
+            col.addView(ui.spacer(4))
 
             // Compact vertical account cards.
             for (acc in store.accounts) {
@@ -1603,12 +1600,13 @@ class MainActivity : Activity() {
             })
             body.addView(ui.spacer(8))
         }
-        body.addView(ui.textButton("Batal") { dialog.dismiss() })
+        body.addView(ui.button("Batal") { dialog.dismiss() }, ui.lp(ui.match))
         val scroll = android.widget.ScrollView(this)
         val pad = ui.column(body)
-        pad.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(12))
+        pad.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(14))
         scroll.addView(pad)
         dialog = AlertDialog.Builder(this).setView(scroll).create()
+        dialog.window?.setBackgroundDrawable(ui.rounded(ui.bg, 20))
         dialog.show()
     }
 
@@ -1877,12 +1875,13 @@ class MainActivity : Activity() {
             body.addView(ui.button("Matikan auto-approve", dangerBtn = true) { apply(2) }, ui.lp(ui.match))
         }
         body.addView(ui.spacer(8))
-        body.addView(ui.textButton("Batal") { dialog.dismiss() })
+        body.addView(ui.button("Batal") { dialog.dismiss() }, ui.lp(ui.match))
         val scroll = android.widget.ScrollView(this)
         val pad = ui.column(body)
         pad.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(14))
         scroll.addView(pad)
         dialog = AlertDialog.Builder(this).setView(scroll).create()
+        dialog.window?.setBackgroundDrawable(ui.rounded(ui.bg, 20))
         dialog.show()
     }
 
@@ -2554,12 +2553,15 @@ class MainActivity : Activity() {
         }
         col.addView(chipScroll)
 
-        val composer = ui.input("Pesan…  @all, @nama, atau @Muse", multiline = true, minLines = 2)
+        val composer = ui.input("Pesan…  @all, @nama, atau @Muse", multiline = true, minLines = 1)
         composer.background = ui.rounded(ui.card, 20, ui.line)
+        composer.maxLines = 4
+        composer.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
+        composer.minHeight = ui.dp(40)
         threadComposer = composer
         val inputRow = ui.row()
         inputRow.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(4))
-        inputRow.addView(ui.button("@") { mentionPicker(groupId) }, ui.lp(ui.wrap, end = 8))
+        inputRow.addView(ui.button("@") { mentionPicker(groupId) }, ui.lp(ui.dp(46), end = 8))
         inputRow.addView(composer, ui.lp(0, weight = 1f))
         col.addView(inputRow)
 
@@ -2698,19 +2700,49 @@ class MainActivity : Activity() {
 
     private fun mentionPicker(groupId: String) {
         val group = store.group(groupId) ?: return
-        val options = mutableListOf("@all — everyone", "@Muse — healthiest quota")
-        val tokens = mutableListOf("@all ", "@Muse ")
+        val body = ui.column()
+        body.addView(ui.label("Mention", 17f, ui.text, true))
+        body.addView(ui.spacer(12))
+        lateinit var dialog: AlertDialog
+        fun pick(token: String) {
+            val composer = threadComposer ?: return
+            val at = composer.selectionStart.coerceAtLeast(0)
+            composer.text.insert(at, token)
+            composer.requestFocus()
+            dialog.dismiss()
+        }
+        fun optionRow(glyph: String, title: String, sub: String, token: String) {
+            val inner = ui.row()
+            inner.addView(ui.gradientTile(glyph, 36, 16f, 11))
+            val names = ui.column()
+            names.addView(ui.label(title, 15f, ui.text, true))
+            names.addView(ui.mutedLabel(sub, 12f))
+            inner.addView(names, ui.lp(0, weight = 1f, start = 10))
+            body.addView(ui.compactCard(inner) { pick(token) })
+            body.addView(ui.spacer(8))
+        }
+        optionRow("@", "@all", "Semua anggota", "@all ")
+        optionRow("\u26A1", "@Muse", "Kuota tersehat", "@Muse ")
         for (member in group.members) {
             val acc = store.account(member.accountId) ?: continue
-            options.add("@" + acc.name); tokens.add("@" + acc.name + " ")
+            val inner = ui.row()
+            inner.addView(ui.avatar(acc.name, acc.colorHex, 36))
+            val names = ui.column()
+            names.addView(ui.label("@" + acc.name, 15f, ui.text, true))
+            names.addView(ui.mutedLabel(
+                store.quota[acc.id]?.planRemainingPercent?.let { "$it% tersisa" } ?: "Anggota grup", 12f))
+            inner.addView(names, ui.lp(0, weight = 1f, start = 10))
+            body.addView(ui.compactCard(inner) { pick("@" + acc.name + " ") })
+            body.addView(ui.spacer(8))
         }
-        AlertDialog.Builder(this).setTitle("Mention")
-            .setItems(options.toTypedArray()) { _, which ->
-                val composer = threadComposer ?: return@setItems
-                val at = composer.selectionStart.coerceAtLeast(0)
-                composer.text.insert(at, tokens[which])
-                composer.requestFocus()
-            }.show()
+        body.addView(ui.button("Batal") { dialog.dismiss() }, ui.lp(ui.match))
+        val scroll = android.widget.ScrollView(this)
+        val pad = ui.column(body)
+        pad.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(14))
+        scroll.addView(pad)
+        dialog = AlertDialog.Builder(this).setView(scroll).create()
+        dialog.window?.setBackgroundDrawable(ui.rounded(ui.bg, 20))
+        dialog.show()
     }
 
     // ---- Group settings: members, roles, context, skills, mode ----
