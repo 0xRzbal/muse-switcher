@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::Duration;
 
 const GITHUB_RELEASE_API: &str =
-  "https://api.github.com/repos/lucaisgrowing/muse-switcher/releases/latest";
+  "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest";
 
 fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
   let parse = |s: &str| -> Vec<u32> {

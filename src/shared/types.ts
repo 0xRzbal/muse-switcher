@@ -1,7 +1,32 @@
 export type MemberKind = "muse" | "api" | "cli";
 export type AuthState = "unknown" | "authenticated" | "logged_out";
 export type ThemeMode = "system" | "light" | "dark";
+export type LanguageMode = "auto" | "zh-CN" | "en-US";
 export type AppSection = "dashboard" | "accounts" | "groups" | "skills_plugins" | "sync" | "settings";
+
+export interface ScheduledTaskItem {
+  id: string;
+  accountId: string;
+  accountAlias: string;
+  title: string;
+  schedule: string;
+  status: string;
+}
+
+export interface SharedCapabilityItem {
+  id: string;
+  kind: "skill" | "mcp";
+  name: string;
+  description: string;
+  content?: string;
+  mcpUrl?: string;
+  mcpTransport?: string;
+  mcpCommand?: string;
+  sourceAccountId: string;
+  sourceAccountAlias: string;
+  syncedAccountIds: string[];
+  updatedAtMs: number;
+}
 
 export interface MemberKey {
   kind: MemberKind;
@@ -264,6 +289,7 @@ export interface RelayState {
 
 export interface AppSettings {
   theme: ThemeMode;
+  language?: LanguageMode;
   minimizeToTray: boolean;
   globalShortcut: string;
   autoApprove: boolean;

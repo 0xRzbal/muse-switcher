@@ -468,6 +468,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var activeGroupId: String?
   private var modalOpen: Bool = false
   private var sidebarCollapsed: Bool = false
+  private var miniMode: Bool = false
+  private var preMiniFrame: NSRect?
   private var notice: String?
   private var updateState: UpdateState = UpdateState.initial(
     currentVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
@@ -1157,8 +1159,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     guard let bounds = containerView?.bounds else {
       return NSRect(x: SIDEBAR_WIDTH, y: 0, width: 1000, height: 760)
     }
-    let leftW: CGFloat = sidebarCollapsed ? 0 : SIDEBAR_WIDTH
-    let topInset: CGFloat = TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT
+    let leftW: CGFloat = (sidebarCollapsed || miniMode) ? 0 : SIDEBAR_WIDTH
+    let topInset: CGFloat = miniMode ? TOP_BAR_HEIGHT : (TOP_BAR_HEIGHT + ACCOUNT_SUBBAR_HEIGHT)
     let w = max(200, bounds.width - leftW)
     let h = max(200, bounds.height - topInset)
     // AppKit origin is bottom-left: y = 0, height = bounds.height - topInset
@@ -2127,6 +2129,61 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       window.performZoom(nil)
       return true
 
+    case "setMiniMode":
+      let next = (args.first as? Bool) ?? !miniMode
+      if next != miniMode {
+        miniMode = next
+        if miniMode {
+          preMiniFrame = window.frame
+          window.minSize = NSSize(width: 360, height: 500)
+          window.level = .floating
+          let screenFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+          let w: CGFloat = 420
+          let h: CGFloat = min(680, screenFrame.height - 40)
+          let x = screenFrame.maxX - w - 20
+          let y = screenFrame.maxY - h - 20
+          window.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true, animate: true)
+        } else {
+          window.level = .normal
+          window.minSize = NSSize(width: 980, height: 640)
+          if let saved = preMiniFrame {
+            window.setFrame(saved, display: true, animate: true)
+          }
+        }
+        positionTrafficLights()
+        layoutWebViews()
+      }
+      return ["mini": miniMode]
+
+    case "setActiveMuseZoom":
+      let delta = (args.first as? NSNumber)?.doubleValue ?? 0
+      guard let id = activeAccountId, let entry = warmPool[id] else {
+        return ["zoomPercent": 100]
+      }
+      let nextZoom: CGFloat = delta == 0 ? 1.0 : max(0.6, min(1.8, entry.webView.pageZoom + CGFloat(delta)))
+      entry.webView.pageZoom = nextZoom
+      return ["zoomPercent": Int(round(nextZoom * 100))]
+
+    case "scanScheduledTasks":
+      var results: [[String: Any]] = []
+      for acc in store.accounts {
+        guard let entry = warmPool[acc.id], entry.ready else { continue }
+        let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.scanScheduledTasksJs)) as? String ?? "{}"
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              let list = obj["tasks"] as? [[String: Any]] else { continue }
+        for (idx, item) in list.enumerated() {
+          results.append([
+            "id": "\(acc.id)_\(idx)",
+            "accountId": acc.id,
+            "accountAlias": acc.alias,
+            "title": (item["title"] as? String) ?? "",
+            "schedule": (item["schedule"] as? String) ?? "",
+            "status": (item["status"] as? String) ?? "",
+          ])
+        }
+      }
+      return results
+
     case "createAccount":
       let p = (args.first as? [String: Any]) ?? [:]
       let proxy = try normalizeAccountProxy(p["proxyUrl"] as? String)
@@ -2559,6 +2616,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let entry = try await ensureAccountView(id, foreground: true)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"Injection failed\"}"
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+
+    case "readActiveMuseLatestReply":
+      guard let id = activeAccountId else { return ["ok": false, "text": "", "error": "未选中 Muse 账号"] }
+      let entry = try await ensureAccountView(id, foreground: false)
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.relayReadChatJs)) as? String ?? "{}"
+      let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+      let msgs = (obj["messages"] as? [[String: Any]]) ?? []
+      let latest = msgs.last(where: { ($0["role"] as? String) == "assistant" }) ?? msgs.last
+      let text = ((latest?["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      return ["ok": !text.isEmpty, "text": text, "accountId": id]
 
     case "exportActiveConversation":
       if let expPl = store.plugins.first(where: { $0.id == "builtin-conversation-exporter" }), !expPl.enabled {

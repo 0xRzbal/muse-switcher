@@ -99,6 +99,21 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.7.6
+
+- **Per-account auto-approve (all four platforms)** — opt-in per account
+  (default off); payment, send, delete, password, and "Always allow"
+  approval cards always stay manual. On Android it can keep running in the
+  background via a foreground service; on iOS a keep-screen-awake toggle
+  covers the same need.
+- **Per-account proxy on iOS & Android** and **media downloads** that land
+  in Photos / the gallery instead of a dead tab.
+- **Merged from upstream v1.7.4 + v1.7.5** (desktop): cross-account
+  Skill & MCP sync hub, scheduled-tasks board, mini companion window
+  (⌘M / Ctrl+M), command palette (⌘K / Ctrl+K), page zoom (⌘+ / ⌘- / ⌘0),
+  privacy PIN lock, dynamic avatar accent, group-chat memory isolation,
+  and an English/中文 interface-language switch (English by default here).
+
 ---
 
 ## Flagship Feature: Mobile Companion (`Muse Relay`)

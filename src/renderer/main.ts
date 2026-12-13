@@ -8,14 +8,24 @@ import type {
   GroupChatRecord,
   GroupSharedSkill,
   GroupWorkflowMode,
+  LanguageMode,
   ManagerSnapshot,
   MemberKey,
   MemberKind,
   MuseAccountRecord,
+  ScheduledTaskItem,
+  SharedCapabilityItem,
   SkillScope,
 } from "../shared/types";
 import type { MuseDesktopApi } from "./bridge";
 import { createNativeMuseApi } from "./bridge";
+import {
+  buildAuditCapabilitiesPrompt,
+  buildBatchImportCapabilitiesPrompt,
+  parseCapabilitiesReply,
+  wrapGroupMemoryIsolationPrompt,
+} from "./capability-sync";
+import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -28,8 +38,122 @@ let toastTimer: number | null = null;
 let sidebarCollapsed = false;
 let accountSearch = "";
 let selectedAccountTag = "";
-let skillsTab: "skills" | "plugins" = "skills";
+let skillsTab: "skills" | "plugins" | "sync_hub" = "skills";
 let skillSearch = "";
+let languagePref: LanguageMode = loadLanguagePref();
+const CAP_STORAGE_KEY = "muse_shared_capabilities_v1";
+let sharedCapabilities: SharedCapabilityItem[] = (() => {
+  try {
+    const raw = localStorage.getItem(CAP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+})();
+let capSourceAccountId = "";
+let capTargetAccountId = "";
+let capPasteOpen = false;
+let capPasteText = "";
+let miniMode = false;
+let groupIsolateMemory = (() => {
+  try { return localStorage.getItem("muse_group_isolate_mem_v1") === "1"; } catch { return false; }
+})();
+let dynamicAvatarAccent = (() => {
+  try { return localStorage.getItem("muse_dynamic_accent_v1") === "1"; } catch { return false; }
+})();
+let privacyPin = (() => {
+  try { return localStorage.getItem("muse_privacy_pin_v1") || ""; } catch { return ""; }
+})();
+let appLocked = Boolean(privacyPin);
+let lockError = "";
+let lastAccentAvatarKey = "";
+
+function applyDynamicAvatarAccent(): void {
+  const root = document.documentElement;
+  if (!dynamicAvatarAccent || !snapshot) {
+    if (lastAccentAvatarKey) {
+      root.style.removeProperty("--primary");
+      root.style.removeProperty("--primary-soft");
+      lastAccentAvatarKey = "";
+    }
+    return;
+  }
+  const acc = snapshot.accounts.find((a) => a.id === snapshot?.activeAccountId);
+  const src = acc?.avatarUrl || "";
+  if (!src) {
+    root.style.removeProperty("--primary");
+    root.style.removeProperty("--primary-soft");
+    lastAccentAvatarKey = "";
+    return;
+  }
+  if (src === lastAccentAvatarKey) return;
+  lastAccentAvatarKey = src;
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    try {
+      const c = document.createElement("canvas");
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, 16, 16);
+      const data = ctx.getImageData(0, 0, 16, 16).data;
+      let rSum = 0, gSum = 0, bSum = 0, count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) continue;
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        if (max - min < 22 || max < 40 || min > 225) continue;
+        rSum += r; gSum += g; bSum += b; count += 1;
+      }
+      if (count < 4) return;
+      const r = Math.max(24, Math.min(205, Math.round(rSum / count)));
+      const g = Math.max(24, Math.min(185, Math.round(gSum / count)));
+      const b = Math.max(24, Math.min(215, Math.round(bSum / count)));
+      root.style.setProperty("--primary", `rgb(${r}, ${g}, ${b})`);
+      root.style.setProperty("--primary-soft", `rgba(${r}, ${g}, ${b}, 0.12)`);
+    } catch {
+      // ignore cross-origin canvas taint
+    }
+  };
+  img.src = src;
+}
+
+function bi(zh: string, en: string): string {
+  return resolveLang(languagePref) === "en-US" ? en : zh;
+}
+
+function saveSharedCapabilities(): void {
+  try {
+    localStorage.setItem(CAP_STORAGE_KEY, JSON.stringify(sharedCapabilities));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeSharedCapabilities(incoming: SharedCapabilityItem[]): number {
+  let addedOrUpdated = 0;
+  for (const item of incoming) {
+    const idx = sharedCapabilities.findIndex(
+      (x) => x.kind === item.kind && x.name.toLowerCase() === item.name.toLowerCase()
+    );
+    if (idx >= 0) {
+      const prev = sharedCapabilities[idx];
+      const mergedSynced = Array.from(new Set([...prev.syncedAccountIds, ...item.syncedAccountIds]));
+      sharedCapabilities[idx] = { ...prev, ...item, id: prev.id, syncedAccountIds: mergedSynced };
+    } else {
+      sharedCapabilities.unshift(item);
+    }
+    addedOrUpdated += 1;
+  }
+  saveSharedCapabilities();
+  return addedOrUpdated;
+}
 let selectedGroupTargets: MemberKey[] = [];
 let selectedAutoChannels: MemberKind[] = [];
 let groupDraftInput = "";
@@ -126,6 +250,21 @@ type ModalState =
     }
   | {
       kind: "downloads";
+    }
+  | {
+      kind: "tasks";
+      loading: boolean;
+      items: ScheduledTaskItem[];
+    }
+  | {
+      kind: "command_palette";
+      query: string;
+    }
+  | {
+      kind: "pin_setup";
+      pin1: string;
+      pin2: string;
+      error: string;
     }
   | {
       kind: "relay";
@@ -446,6 +585,32 @@ function sectionHasSidebar(sec: AppSection): boolean {
 
 function renderTopBar(): string {
   if (!snapshot) return "";
+  if (miniMode) {
+    const chips = snapshot.accounts
+      .map((acc) => {
+        const active = acc.id === snapshot?.activeAccountId;
+        const avHtml = acc.avatarUrl
+          ? `<img src="${esc(acc.avatarUrl)}" alt="" />`
+          : esc((acc.alias || "M").slice(0, 1).toUpperCase());
+        return `
+          <button class="mini-acc-chip ${active ? "active" : ""}" data-mini-select-acc="${esc(acc.id)}" data-no-drag="1" title="${esc(acc.alias)}">
+            <span class="mini-acc-av" style="${acc.avatarUrl ? "" : `background:${avatarGradientFor(acc.id)}`}">${avHtml}</span>
+            <span>${esc(acc.alias.slice(0, 10))}</span>
+          </button>
+        `;
+      })
+      .join("");
+    return `
+      <header class="topbar mini-topbar" data-window-drag="1">
+        <div class="topbar-left" style="gap:6px;flex:1;min-width:0">
+          <div class="mini-acc-rail" data-no-drag="1">${chips}</div>
+        </div>
+        <div class="topbar-right" style="gap:4px">
+          <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniExpand", languagePref)} (⌘M)">${ICO.layout}</button>
+        </div>
+      </header>
+    `;
+  }
   const sec = snapshot.activeSection;
   const isDark = document.documentElement.dataset.theme === "dark";
   const hasSidebar = sectionHasSidebar(sec);
@@ -454,21 +619,23 @@ function renderTopBar(): string {
   let updateBtnHtml = "";
   if (upd?.status === "downloading" || upd?.status === "installing") {
     const pct = Math.round((upd.progress || 0) * 100);
-    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} Updating ${pct}%</button>`;
+    updateBtnHtml = `<button class="update-pill" id="btn-open-update-modal" data-no-drag="1">${ICO.download} ${t("updating", languagePref)} ${pct}%</button>`;
   } else if (upd?.hasUpdate && upd.latestVersion) {
-    updateBtnHtml = `<button class="update-pill pulse" id="btn-open-update-modal" data-no-drag="1" title="New version available — click to view and update automatically">${ICO.sparkles} Update v${esc(upd.latestVersion)}</button>`;
+    updateBtnHtml = `<button class="update-pill pulse" id="btn-open-update-modal" data-no-drag="1" title="${bi("发现新版本，点击查看并自动更新", "New version available")}">${ICO.sparkles} ${t("updatePrefix", languagePref)} v${esc(upd.latestVersion)}</button>`;
   }
 
-  let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} Add account</button>`;
+  let primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("addAccount", languagePref)}</button>`;
   if (sec === "groups") {
-    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} New group chat</button>`;
+    primaryCta = `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("newGroup", languagePref)}</button>`;
   } else if (sec === "skills_plugins") {
     primaryCta =
       skillsTab === "skills"
-        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} New Skill</button>`
-        : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} Install plugin</button>`;
+        ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("newSkill", languagePref)}</button>`
+        : skillsTab === "plugins"
+          ? `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.plus} ${t("installPlugin", languagePref)}</button>`
+          : `<button class="btn sm primary" id="btn-top-primary-cta" data-no-drag="1">${ICO.refresh} ${bi("盘点当前账号", "Audit Active Account")}</button>`;
   } else if (sec === "sync" || sec === "settings") {
-    primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">Back to workspace</button>`;
+    primaryCta = `<button class="btn sm" id="btn-back-workspace" data-no-drag="1">${t("backWorkspace", languagePref)}</button>`;
   }
 
   const pendingAuthIds = new Set(
@@ -497,10 +664,10 @@ function renderTopBar(): string {
         </button>
         <button class="nav-pill ${sec === "accounts" ? "active" : ""}" data-nav="accounts">
           ${ICO.layers}
-          <span>Workspace</span>
+          <span>${t("navAccounts", languagePref)}</span>
           ${
             pendingAuthCount > 0
-              ? `<span class="nav-alert-pill" title="${pendingAuthCount} accounts awaiting confirmation/approval">${pendingAuthCount} awaiting confirmation</span>`
+              ? `<span class="nav-alert-pill" title="${bi(`${pendingAuthCount} 个账号等待确认/批准`, `${pendingAuthCount} account(s) awaiting approval`)}">${t("pendingApprovalCount", languagePref)} ${pendingAuthCount}</span>`
               : snapshot.accounts.length > 0
                 ? `<span class="nav-count">${snapshot.accounts.length}</span>`
                 : ""
@@ -508,21 +675,24 @@ function renderTopBar(): string {
         </button>
         <button class="nav-pill ${sec === "groups" ? "active" : ""}" data-nav="groups">
           ${ICO.groups}
-          <span>Group chats</span>
+          <span>${t("navGroups", languagePref)}</span>
           ${snapshot.groupChats.length > 0 ? `<span class="nav-count">${snapshot.groupChats.length}</span>` : ""}
         </button>
         <button class="nav-pill ${sec === "skills_plugins" ? "active" : ""}" data-nav="skills_plugins">
           ${ICO.puzzle}
-          <span>Skills & plugins</span>
+          <span>${t("navSkills", languagePref)}</span>
         </button>
       </nav>
 
       <div class="topbar-right">
         ${updateBtnHtml}
-        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? "Phone Link running · Click to view QR pairing" : "Phone Link (Muse Relay) · Scan with your phone to connect multiple Muse accounts"}">${ICO.phone}</button>
-        <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="Encrypted backup & WebDAV sync">${ICO.sync}</button>
-        <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="Preferences & check for updates">${ICO.settings}</button>
-        <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="Switch light/dark theme">${isDark ? ICO.sun : ICO.moon}</button>
+        <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
+        <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
+        ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
+        <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Phone Link running · Click to view QR pairing") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Phone Link (Muse Relay) · Scan with your phone to connect multiple Muse accounts")}">${ICO.phone}</button>
+        <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="${bi("加密备份与 WebDAV 同步", "Encrypted backup & WebDAV sync")}">${ICO.sync}</button>
+        <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="${bi("偏好设置与检查更新", "Preferences & check for updates")}">${ICO.settings}</button>
+        <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="${bi("切换深浅色主题", "Switch light/dark theme")}">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
       </div>
@@ -927,30 +1097,36 @@ function renderSidebar(): string {
   return `
     <aside class="sidebar ${collapsedCls}">
       <div class="sidebar-section-head">
-        <span class="sidebar-section-title">Extension categories</span>
+        <span class="sidebar-section-title">${bi("扩展分类", "Extensions")}</span>
       </div>
       ${noticeHtml}
       <div class="sidebar-body">
         <button class="sidebar-nav-item ${skillsTab === "skills" ? "active" : ""}" data-sp-tab="skills">
-          <span class="sidebar-nav-left">${ICO.book}<span>Skill library</span></span>
+          <span class="sidebar-nav-left">${ICO.book}<span>${bi("Skill 技能库", "Skills Library")}</span></span>
           <span class="badge muted">${enabledSkills}/${snapshot.skills.length}</span>
         </button>
+        <button class="sidebar-nav-item ${skillsTab === "sync_hub" ? "active" : ""}" data-sp-tab="sync_hub">
+          <span class="sidebar-nav-left">${ICO.sync}<span>${bi("跨号能力同步", "Skill & MCP Sync")}</span></span>
+          <span class="badge muted">${sharedCapabilities.length}</span>
+        </button>
         <button class="sidebar-nav-item ${skillsTab === "plugins" ? "active" : ""}" data-sp-tab="plugins">
-          <span class="sidebar-nav-left">${ICO.puzzle}<span>Muse plugin manager</span></span>
+          <span class="sidebar-nav-left">${ICO.puzzle}<span>${bi("Muse 插件管理", "Plugins")}</span></span>
           <span class="badge muted">${enabledPlugins}/${snapshot.plugins.length}</span>
         </button>
         <div class="divider-h"></div>
-        <span class="sidebar-section-title" style="padding:2px 4px">Quick actions</span>
-        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} New custom Skill</button>
-        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} Import SKILL.md file</button>
-        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} Scan local Skills directory</button>
-        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} Install custom plugin JSON</button>
-        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} Import plugin from file</button>
+        <span class="sidebar-section-title" style="padding:2px 4px">${bi("快捷操作", "Quick Actions")}</span>
+        <button class="btn sm" id="btn-new-skill" style="justify-content:flex-start">${ICO.plus} ${bi("新建自定义 Skill", "New Custom Skill")}</button>
+        <button class="btn sm" id="btn-import-skill-md" style="justify-content:flex-start">${ICO.fileText} ${bi("导入 SKILL.md 文件", "Import SKILL.md")}</button>
+        <button class="btn sm" id="btn-scan-skill-dir" style="justify-content:flex-start">${ICO.folder} ${bi("扫描本地 Skills 目录", "Scan Local Folder")}</button>
+        <button class="btn sm" id="btn-install-plugin" style="justify-content:flex-start">${ICO.zap} ${bi("安装自定义插件 JSON", "Install Plugin JSON")}</button>
+        <button class="btn sm" id="btn-import-plugin-file" style="justify-content:flex-start">${ICO.upload} ${bi("从文件导入插件", "Import Plugin File")}</button>
         <div class="panel-card" style="margin-top:auto;padding:12px">
-          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} Tips</div>
+          <div class="panel-card-title" style="font-size:12px">${ICO.sparkles} ${bi("使用提示", "Tips")}</div>
           <div class="hint-text">
-            • Type <code>/slug</code> in the Muse input box to bring up Skill quick completion.<br/>
-            • Plugins support auto-approval, Markdown export, CSS injection, and webhooks.
+            ${bi(
+              "• 在 Muse 输入框输入 <code>/slug</code> 可直接呼出 Skill 快捷补全。<br/>• 「跨号能力同步」可盘点当前号的 Skill/MCP 并一键同步给其他账号。",
+              "• Type <code>/slug</code> in Muse composer for quick Skill autocomplete.<br/>• Use Skill & MCP Sync to audit one account and batch-sync to others."
+            )}
           </div>
         </div>
       </div>
@@ -1059,7 +1235,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.7.3")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.7.6")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
@@ -1262,12 +1438,16 @@ function renderGroupStage(): string {
           <span class="hint-text">
             ${
               g.workflowMode === "review"
-                ? "First member drafts → middle members cross-review → last member finalises"
+                ? bi("第1位出初稿 → 中间成员交叉评审 → 末位综合定稿", "1st drafts → middle review → last synthesizes")
                 : g.workflowMode === "a2a_relay"
-                  ? "Members can @ another member in a reply to hand off automatically"
-                  : "All target members respond in parallel"
+                  ? bi("成员可在回复中 @其他成员 自动接力", "Members can @mention each other to relay")
+                  : bi("所有目标成员并行响应", "All target members reply in parallel")
             }
           </span>
+          <div class="spacer"></div>
+          <button class="btn xs ${groupIsolateMemory ? "primary" : ""}" id="btn-toggle-group-isolate" title="${t("groupIsolateMemTip", languagePref)}">
+            ${ICO.shield} ${t("groupIsolateMem", languagePref)}
+          </button>
         </div>
 
         <div class="chat-feed" id="chat-feed">${messagesHtml}</div>
@@ -1376,6 +1556,104 @@ function renderSkillsPluginsStage(): string {
             </div>
           </div>
           <div class="section-grid">${cards || `<div class="hint-text">No matching skills.</div>`}</div>
+        </div>
+      </main>
+    `;
+  }
+
+  if (skillsTab === "sync_hub") {
+    const accounts = snapshot.accounts;
+    const defaultSource =
+      (capSourceAccountId && accounts.some((a) => a.id === capSourceAccountId)
+        ? capSourceAccountId
+        : snapshot.activeAccountId || accounts[0]?.id) || "";
+    const defaultTarget =
+      (capTargetAccountId && accounts.some((a) => a.id === capTargetAccountId)
+        ? capTargetAccountId
+        : accounts.find((a) => a.id !== defaultSource)?.id || accounts[0]?.id) || "";
+    const sourceOpts = accounts
+      .map((a) => `<option value="${esc(a.id)}" ${a.id === defaultSource ? "selected" : ""}>${esc(a.alias)}</option>`)
+      .join("");
+    const targetOpts = accounts
+      .map((a) => {
+        const unsynced = sharedCapabilities.filter((c) => !c.syncedAccountIds.includes(a.id)).length;
+        const suffix = sharedCapabilities.length > 0 ? ` (${bi(`待同步 ${unsynced}`, `${unsynced} pending`)})` : "";
+        return `<option value="${esc(a.id)}" ${a.id === defaultTarget ? "selected" : ""}>${esc(a.alias)}${suffix}</option>`;
+      })
+      .join("");
+
+    const unsyncedForTarget = sharedCapabilities.filter((c) => defaultTarget && !c.syncedAccountIds.includes(defaultTarget));
+
+    const capCards = sharedCapabilities
+      .map((c) => {
+        const isSyncedToTarget = Boolean(defaultTarget && c.syncedAccountIds.includes(defaultTarget));
+        const detailLine =
+          c.kind === "mcp"
+            ? [c.mcpTransport, c.mcpUrl, c.mcpCommand].filter(Boolean).join(" · ")
+            : (c.content || "").slice(0, 220);
+        return `
+          <div class="panel-card">
+            <div class="panel-card-head">
+              <div>
+                <div class="panel-card-title">
+                  <span class="badge ${c.kind === "mcp" ? "ok" : ""}">${c.kind === "mcp" ? "MCP" : "Skill"}</span>
+                  <span>${esc(c.name)}</span>
+                  <span class="badge muted">${bi("来源", "From")}: ${esc(c.sourceAccountAlias)}</span>
+                  ${isSyncedToTarget ? `<span class="badge ok">${t("capSyncedTag", languagePref)}</span>` : ""}
+                </div>
+                <div class="panel-card-desc">${esc(c.description || bi("无说明", "No description"))}</div>
+              </div>
+              <button class="icon-op danger" data-delete-cap="${esc(c.id)}" title="${t("capDelete", languagePref)}">${ICO.trash}</button>
+            </div>
+            ${detailLine ? `<div class="skill-preview">${esc(detailLine)}</div>` : ""}
+            <div class="card-actions">
+              <button class="btn xs primary" data-sync-one-cap="${esc(c.id)}" ${!defaultTarget ? "disabled" : ""}>${ICO.send} ${bi("同步到目标账号", "Sync to Target")}</button>
+              <div class="spacer"></div>
+              <span class="hint-text">${bi(`已同步 ${c.syncedAccountIds.length} 个号`, `Synced to ${c.syncedAccountIds.length}`)}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <main class="stage">
+        <div class="subbar">
+          <span class="subbar-title">${ICO.sync} ${t("capHubTitle", languagePref)}</span>
+          <div class="spacer"></div>
+          ${
+            accounts.length > 0 && sharedCapabilities.length > 0
+              ? `<span class="hint-text">${t("capSyncSelected", languagePref)}</span>
+                 <select class="select" id="cap-target-select" style="width:185px;padding:5px 9px;font-size:12px">${targetOpts}</select>
+                 <button class="btn sm primary" id="btn-cap-batch-sync" ${unsyncedForTarget.length === 0 ? "disabled" : ""}>${ICO.zap} ${t("capBatchSync", languagePref)} (${unsyncedForTarget.length})</button>`
+              : ""
+          }
+        </div>
+        <div class="stage-body">
+          <div class="panel-card" style="margin-bottom:14px;padding:14px 16px">
+            <div class="panel-card-desc" style="margin-bottom:10px">${t("capHubDesc", languagePref)}</div>
+            <div class="field-row" style="flex-wrap:wrap;gap:8px">
+              ${
+                accounts.length > 0
+                  ? `<select class="select" id="cap-source-select" style="width:160px;padding:5px 9px;font-size:12px">${sourceOpts}</select>`
+                  : ""
+              }
+              <button class="btn sm primary" id="btn-cap-send-audit" ${accounts.length === 0 ? "disabled" : ""}>${ICO.send} ${t("capStepAudit", languagePref)}</button>
+              <button class="btn sm" id="btn-cap-read-reply" ${accounts.length === 0 ? "disabled" : ""}>${ICO.download} ${t("capStepRead", languagePref)}</button>
+              <button class="btn sm" id="btn-cap-toggle-paste">${ICO.fileText} ${t("capStepPaste", languagePref)}</button>
+            </div>
+            ${
+              capPasteOpen
+                ? `<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+                    <textarea id="cap-paste-textarea" class="textarea mono" rows="5" placeholder="${bi("粘贴 Muse 返回的 JSON 代码块…", "Paste JSON code block returned by Muse…")}">${esc(capPasteText)}</textarea>
+                    <div class="field-row">
+                      <button class="btn sm primary" id="btn-cap-import-pasted">${ICO.plus} ${bi("解析并入库", "Parse & Import")}</button>
+                    </div>
+                  </div>`
+                : ""
+            }
+          </div>
+          <div class="section-grid">${capCards || `<div class="hint-text">${t("capEmpty", languagePref)}</div>`}</div>
         </div>
       </main>
     `;
@@ -1556,8 +1834,8 @@ function renderSettingsStage(): string {
         <div class="centered-canvas">
           <div class="canvas-header">
             <div>
-              <h1>Preferences & updates</h1>
-              <p>Muse Switcher v${esc(snapshot.appVersion)} · Native macOS AppKit + WKWebView</p>
+              <h1>${t("settingsTitle", languagePref)}</h1>
+              <p>Muse Switcher v${esc(snapshot.appVersion)} · ${isWinPlatform() ? "Native Windows Tauri + WebView2" : "Native macOS AppKit + WKWebView"}</p>
             </div>
           </div>
           ${noticeHtml}
@@ -1675,14 +1953,43 @@ function renderSettingsStage(): string {
             </div>
             <div class="toggle-row">
               <div>
-                <strong>Interface theme</strong>
-                <small>Follow the macOS system appearance, or fix a light / dark theme manually.</small>
+                <strong>${t("settingsLangTitle", languagePref)}</strong>
+                <small>${t("settingsLangDesc", languagePref)}</small>
+              </div>
+              <select id="set-language" class="select" style="width:140px">
+                <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
+                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
+                <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${t("settingsThemeTitle", languagePref)}</strong>
+                <small>${t("settingsThemeDesc", languagePref)}</small>
               </div>
               <select id="set-theme" class="select" style="width:140px">
-                <option value="system" ${st.theme === "system" ? "selected" : ""}>Follow system</option>
-                <option value="light" ${st.theme === "light" ? "selected" : ""}>Light mode</option>
-                <option value="dark" ${st.theme === "dark" ? "selected" : ""}>Dark mode</option>
+                <option value="system" ${st.theme === "system" ? "selected" : ""}>${t("settingsThemeAuto", languagePref)}</option>
+                <option value="light" ${st.theme === "light" ? "selected" : ""}>${t("settingsThemeLight", languagePref)}</option>
+                <option value="dark" ${st.theme === "dark" ? "selected" : ""}>${t("settingsThemeDark", languagePref)}</option>
               </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("随头像动态强调色（可选）", "Dynamic Avatar Accent (Optional)")}</strong>
+                <small>${bi("开启后自动提取当前 Muse 头像主色调微调界面强调色；关闭则保持默认主题色。", "Subtly adapts accent color from active Muse avatar; off keeps default accent.")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-dynamic-accent" ${dynamicAvatarAccent ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${t("settingsPinTitle", languagePref)}</strong>
+                <small>${t("settingsPinDesc", languagePref)}</small>
+              </div>
+              <div class="field-row" style="gap:6px">
+                <button class="btn sm" id="btn-open-pin-setup">${ICO.lock} ${privacyPin ? t("settingsPinChange", languagePref) : t("settingsPinSet", languagePref)}</button>
+                ${privacyPin ? `<button class="btn sm" id="btn-settings-lock-now">${t("settingsPinLockNow", languagePref)}</button>` : ""}
+                ${privacyPin ? `<button class="btn sm danger" id="btn-clear-pin">${t("settingsPinClear", languagePref)}</button>` : ""}
+              </div>
             </div>
           </div>
 
@@ -2529,19 +2836,220 @@ function renderModal(): string {
     `;
   }
 
+  if (modal.kind === "tasks") {
+    const rows = modal.items
+      .map(
+        (it) => `
+          <div class="panel-card" style="padding:10px 12px">
+            <div class="panel-card-head" style="margin-bottom:0">
+              <div style="min-width:0">
+                <div class="panel-card-title" style="font-size:13px">
+                  <span class="badge">${esc(it.accountAlias)}</span>
+                  <span>${esc(it.title)}</span>
+                </div>
+                <div class="panel-card-desc">${esc(it.schedule)} · ${esc(it.status)}</div>
+              </div>
+              <button class="btn xs" data-task-open-acc="${esc(it.accountId)}">${t("tasksOpenAccount", languagePref)}</button>
+            </div>
+          </div>
+        `
+      )
+      .join("");
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box" style="max-width:560px">
+          <div class="modal-head">
+            <span>${ICO.calendar} ${t("tasksTitle", languagePref)}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body" style="max-height:420px;overflow-y:auto">
+            ${
+              modal.loading
+                ? `<div class="hint-text" style="padding:20px 0;text-align:center">${bi("正在扫描已预热账号的定时任务…", "Scanning warm accounts for scheduled tasks…")}</div>`
+                : rows || `<div class="hint-text" style="padding:20px 0;text-align:center">${t("tasksEmpty", languagePref)}</div>`
+            }
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-tasks-rescan" ${modal.loading ? "disabled" : ""}>${ICO.refresh} ${t("tasksRefresh", languagePref)}</button>
+            <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "command_palette") {
+    const q = modal.query.trim().toLowerCase();
+    const accHits = snapshot.accounts.filter(
+      (a) => !q || a.alias.toLowerCase().includes(q) || (a.email || "").toLowerCase().includes(q)
+    );
+    const actions: Array<{ id: string; label: string; hint: string }> = [
+      { id: "mini", label: t("cmdMiniToggle", languagePref), hint: "⌘M" },
+      { id: "tasks", label: t("cmdTasksOpen", languagePref), hint: "" },
+      { id: "best", label: t("cmdBestQuota", languagePref), hint: "" },
+      { id: "handoff", label: t("cmdHandoff", languagePref), hint: "" },
+      { id: "relay", label: t("cmdRelay", languagePref), hint: "" },
+      { id: "zoom_in", label: t("cmdZoomIn", languagePref), hint: "⌘+" },
+      { id: "zoom_out", label: t("cmdZoomOut", languagePref), hint: "⌘-" },
+      { id: "zoom_reset", label: t("cmdZoomReset", languagePref), hint: "⌘0" },
+      { id: "theme", label: t("cmdTheme", languagePref), hint: "" },
+      { id: "lang", label: t("cmdLang", languagePref), hint: "" },
+      ...(privacyPin ? [{ id: "lock", label: t("cmdLock", languagePref), hint: "" }] : []),
+    ].filter((a) => !q || a.label.toLowerCase().includes(q) || a.id.includes(q));
+    const promptHits = (snapshot.quickPrompts || []).filter(
+      (p) => !q || p.label.toLowerCase().includes(q) || p.content.toLowerCase().includes(q)
+    );
+    const hasAny = accHits.length > 0 || actions.length > 0 || promptHits.length > 0;
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box" style="max-width:520px">
+          <div class="modal-head">
+            <span>${ICO.search} ${t("cmdTitle", languagePref)}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <input id="cmd-palette-input" class="input" placeholder="${t("cmdPlaceholder", languagePref)}" value="${esc(modal.query)}" autofocus />
+            <div class="cmd-list">
+              ${
+                !hasAny
+                  ? `<div class="hint-text" style="padding:18px 8px;text-align:center">${t("cmdEmpty", languagePref)}</div>`
+                  : `
+                ${
+                  accHits.length > 0
+                    ? `<div class="cmd-section-label">${t("cmdSectionAccounts", languagePref)}</div>` +
+                      accHits
+                        .map(
+                          (a, i) => `
+                        <button class="cmd-item ${i === 0 ? "active" : ""}" data-cmd-acc="${esc(a.id)}">
+                          <span>${esc(a.alias)}</span>
+                          <span class="cmd-item-sub">${esc(a.email || a.quotaText || "")}</span>
+                        </button>
+                      `
+                        )
+                        .join("")
+                    : ""
+                }
+                ${
+                  actions.length > 0
+                    ? `<div class="cmd-section-label">${t("cmdSectionActions", languagePref)}</div>` +
+                      actions
+                        .map(
+                          (act) => `
+                        <button class="cmd-item" data-cmd-action="${esc(act.id)}">
+                          <span>${esc(act.label)}</span>
+                          <span class="cmd-item-sub">${esc(act.hint)}</span>
+                        </button>
+                      `
+                        )
+                        .join("")
+                    : ""
+                }
+                ${
+                  promptHits.length > 0
+                    ? `<div class="cmd-section-label">${t("cmdSectionPrompts", languagePref)}</div>` +
+                      promptHits
+                        .map(
+                          (p) => `
+                        <button class="cmd-item" data-cmd-prompt="${esc(p.id)}">
+                          <span>${esc(p.label)}</span>
+                          <span class="cmd-item-sub">${esc(p.content.slice(0, 36))}</span>
+                        </button>
+                      `
+                        )
+                        .join("")
+                    : ""
+                }
+              `
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "pin_setup") {
+    return `
+      <div class="modal-backdrop" id="modal-backdrop">
+        <div class="modal-box" style="max-width:380px">
+          <div class="modal-head">
+            <span>${ICO.lock} ${t("settingsPinTitle", languagePref)}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="field">
+              <label>${bi("输入 4–8 位数字 PIN 码", "Enter 4–8 digit PIN")}</label>
+              <input id="m-pin-1" class="input" type="password" inputmode="numeric" maxlength="8" value="${esc(modal.pin1)}" placeholder="••••" />
+            </div>
+            <div class="field">
+              <label>${bi("再次确认 PIN 码", "Confirm PIN")}</label>
+              <input id="m-pin-2" class="input" type="password" inputmode="numeric" maxlength="8" value="${esc(modal.pin2)}" placeholder="••••" />
+            </div>
+            ${modal.error ? `<div class="notice-bar error" style="margin:0">${esc(modal.error)}</div>` : ""}
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-cancel-modal">${bi("取消", "Cancel")}</button>
+            <button class="btn primary" id="btn-submit-pin">${bi("保存 PIN", "Save PIN")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   return "";
+}
+
+function renderLockScreen(): string {
+  if (!appLocked || !privacyPin) return "";
+  return `
+    <div class="lock-overlay">
+      <div class="lock-card">
+        <div class="lock-icon">${ICO.lock}</div>
+        <h2 style="font-size:17px;font-weight:750;margin:0">${t("lockHeading", languagePref)}</h2>
+        <p class="hint-text" style="margin:0">${t("lockSub", languagePref)}</p>
+        <input id="lock-pin-input" class="input" type="password" inputmode="numeric" maxlength="8" placeholder="${t("lockPlaceholder", languagePref)}" style="text-align:center;letter-spacing:0.25em;font-size:16px" autofocus />
+        ${lockError ? `<div class="notice-bar error" style="width:100%;margin:0">${esc(lockError)}</div>` : ""}
+        <button class="btn primary" id="btn-unlock-pin" style="width:100%;justify-content:center">${t("lockUnlock", languagePref)}</button>
+      </div>
+    </div>
+  `;
 }
 
 function render(): void {
   applyTheme();
+  applyDynamicAvatarAccent();
   const root = document.getElementById("app");
   if (!root || !snapshot) return;
+
+  if (appLocked && privacyPin) {
+    void api.setModalOpen(true);
+    root.innerHTML = renderLockScreen();
+    const inp = document.getElementById("lock-pin-input") as HTMLInputElement | null;
+    const tryUnlock = () => {
+      if ((inp?.value || "").trim() === privacyPin) {
+        appLocked = false;
+        lockError = "";
+        void api.setModalOpen(Boolean(modal));
+        render();
+      } else {
+        lockError = t("lockWrong", languagePref);
+        render();
+      }
+    };
+    document.getElementById("btn-unlock-pin")?.addEventListener("click", tryUnlock);
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") tryUnlock();
+    });
+    inp?.focus();
+    return;
+  }
 
   const prevSidebarScroll = document.querySelector(".sidebar-body")?.scrollTop ?? 0;
   const prevStageScroll = document.querySelector(".stage-body")?.scrollTop ?? 0;
 
   let stageHtml = "";
-  if (snapshot.activeSection === "dashboard") stageHtml = renderDashboardStage();
+  if (miniMode) stageHtml = `<main class="stage"></main>`;
+  else if (snapshot.activeSection === "dashboard") stageHtml = renderDashboardStage();
   else if (snapshot.activeSection === "accounts") stageHtml = renderAccountsStage();
   else if (snapshot.activeSection === "groups") stageHtml = renderGroupStage();
   else if (snapshot.activeSection === "skills_plugins") stageHtml = renderSkillsPluginsStage();
@@ -2552,7 +3060,7 @@ function render(): void {
     <div class="app-frame">
       ${renderTopBar()}
       <div class="workspace">
-        ${renderSidebar()}
+        ${miniMode ? "" : renderSidebar()}
         ${stageHtml}
       </div>
     </div>
@@ -2655,12 +3163,193 @@ function bindEvents(): void {
     void runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
   });
 
+  const openTasksModal = async () => {
+    await openModal({ kind: "tasks", loading: true, items: [] });
+    try {
+      const items = await api.scanScheduledTasks();
+      if (modal?.kind === "tasks") {
+        modal = { kind: "tasks", loading: false, items };
+        render();
+      }
+    } catch {
+      if (modal?.kind === "tasks") {
+        modal = { kind: "tasks", loading: false, items: [] };
+        render();
+      }
+    }
+  };
+  const toggleMiniCompanion = async () => {
+    const next = !miniMode;
+    try {
+      if (next && snapshot && snapshot.activeSection !== "accounts") {
+        await api.setSection("accounts");
+      }
+      if (modal) await openModal(null);
+      const res = await api.setMiniMode(next);
+      miniMode = Boolean(res?.mini);
+      render();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+  const lockAppNow = () => {
+    if (!privacyPin) return;
+    appLocked = true;
+    lockError = "";
+    void api.setModalOpen(true);
+    render();
+  };
+
+  document.getElementById("btn-open-tasks-modal")?.addEventListener("click", () => {
+    void openTasksModal();
+  });
+  document.getElementById("btn-toggle-mini-mode")?.addEventListener("click", () => {
+    void toggleMiniCompanion();
+  });
+  document.getElementById("btn-lock-now")?.addEventListener("click", lockAppNow);
+  document.getElementById("btn-settings-lock-now")?.addEventListener("click", lockAppNow);
+
+  document.querySelectorAll<HTMLElement>("[data-mini-select-acc]").forEach((el) => {
+    el.onclick = () => {
+      void runAction(() => api.selectAccount(el.dataset.miniSelectAcc!));
+    };
+  });
+
+  document.getElementById("btn-tasks-rescan")?.addEventListener("click", () => {
+    void openTasksModal();
+  });
+  document.querySelectorAll<HTMLElement>("[data-task-open-acc]").forEach((el) => {
+    el.onclick = () => {
+      const accId = el.dataset.taskOpenAcc!;
+      void (async () => {
+        await openModal(null);
+        await runAction(() => api.selectAccount(accId));
+      })();
+    };
+  });
+
+  const cmdInp = document.getElementById("cmd-palette-input") as HTMLInputElement | null;
+  if (cmdInp && modal?.kind === "command_palette") {
+    cmdInp.focus();
+    cmdInp.setSelectionRange(cmdInp.value.length, cmdInp.value.length);
+    cmdInp.addEventListener("input", () => {
+      if (modal?.kind === "command_palette") {
+        modal.query = cmdInp.value;
+        render();
+      }
+    });
+    cmdInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        document.querySelector<HTMLElement>(".cmd-list .cmd-item")?.click();
+      }
+    });
+  }
+  document.querySelectorAll<HTMLElement>("[data-cmd-acc]").forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.cmdAcc!;
+      void (async () => {
+        await openModal(null);
+        await runAction(() => api.selectAccount(id));
+      })();
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-cmd-prompt]").forEach((el) => {
+    el.onclick = () => {
+      const qp = snapshot?.quickPrompts?.find((p) => p.id === el.dataset.cmdPrompt);
+      if (!qp) return;
+      void (async () => {
+        await openModal(null);
+        await api.setSection("accounts");
+        await api.injectTextToActiveMuse(qp.content, false);
+        showToast(bi(`已填入「${qp.label}」`, `Inserted '${qp.label}'`));
+      })();
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-cmd-action]").forEach((el) => {
+    el.onclick = () => {
+      const act = el.dataset.cmdAction!;
+      void (async () => {
+        await openModal(null);
+        if (act === "mini") await toggleMiniCompanion();
+        else if (act === "tasks") await openTasksModal();
+        else if (act === "best") await runAction(() => api.switchToBestQuotaAccount());
+        else if (act === "handoff") await runAction(() => api.continueConversationOnBestAccount());
+        else if (act === "relay") document.getElementById("btn-open-relay-modal")?.click();
+        else if (act === "zoom_in") {
+          const r = await api.setActiveMuseZoom(0.1);
+          showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`);
+        } else if (act === "zoom_out") {
+          const r = await api.setActiveMuseZoom(-0.1);
+          showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`);
+        } else if (act === "zoom_reset") {
+          const r = await api.setActiveMuseZoom(0);
+          showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`);
+        } else if (act === "theme") {
+          const isDark = document.documentElement.dataset.theme === "dark";
+          await runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
+        } else if (act === "lang") {
+          languagePref = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+          saveLanguagePref(languagePref);
+          render();
+        } else if (act === "lock") {
+          lockAppNow();
+        }
+      })();
+    };
+  });
+
+  document.getElementById("btn-open-pin-setup")?.addEventListener("click", () => {
+    void openModal({ kind: "pin_setup", pin1: "", pin2: "", error: "" });
+  });
+  document.getElementById("btn-clear-pin")?.addEventListener("click", () => {
+    privacyPin = "";
+    try { localStorage.removeItem("muse_privacy_pin_v1"); } catch {}
+    showToast(bi("已关闭应用隐私锁", "Privacy PIN lock disabled"));
+    render();
+  });
+  document.getElementById("btn-submit-pin")?.addEventListener("click", () => {
+    if (modal?.kind !== "pin_setup") return;
+    const p1 = ((document.getElementById("m-pin-1") as HTMLInputElement | null)?.value || "").trim();
+    const p2 = ((document.getElementById("m-pin-2") as HTMLInputElement | null)?.value || "").trim();
+    if (!/^\d{4,8}$/.test(p1)) {
+      modal.pin1 = p1; modal.pin2 = p2;
+      modal.error = bi("请输入 4–8 位纯数字 PIN 码", "Enter a 4–8 digit numeric PIN");
+      render();
+      return;
+    }
+    if (p1 !== p2) {
+      modal.pin1 = p1; modal.pin2 = p2;
+      modal.error = bi("两次输入的 PIN 码不一致", "PIN codes do not match");
+      render();
+      return;
+    }
+    privacyPin = p1;
+    try { localStorage.setItem("muse_privacy_pin_v1", p1); } catch {}
+    void openModal(null);
+    showToast(bi("隐私 PIN 码已保存", "Privacy PIN saved"));
+  });
+
+  document.getElementById("set-dynamic-accent")?.addEventListener("change", (e) => {
+    dynamicAvatarAccent = (e.target as HTMLInputElement).checked;
+    try { localStorage.setItem("muse_dynamic_accent_v1", dynamicAvatarAccent ? "1" : "0"); } catch {}
+    applyDynamicAvatarAccent();
+    render();
+  });
+
+  document.getElementById("btn-toggle-group-isolate")?.addEventListener("click", () => {
+    groupIsolateMemory = !groupIsolateMemory;
+    try { localStorage.setItem("muse_group_isolate_mem_v1", groupIsolateMemory ? "1" : "0"); } catch {}
+    render();
+  });
+
   document.getElementById("btn-top-primary-cta")?.addEventListener("click", () => {
     const sec = snapshot?.activeSection ?? "accounts";
     if (sec === "accounts") void openAddAccountModal();
     else if (sec === "groups") void openCreateGroupModal();
     else if (sec === "skills_plugins") {
       if (skillsTab === "skills") void openNewSkillModal();
+      else if (skillsTab === "sync_hub") document.getElementById("btn-cap-send-audit")?.click();
       else void openModal({ kind: "plugin_install", rawJson: "" });
     }
   });
@@ -3020,8 +3709,11 @@ function bindEvents(): void {
   document.getElementById("btn-group-send")?.addEventListener("click", () => {
     const g = getActiveGroup();
     if (!g) return;
-    const text = groupDraftInput.trim();
-    if (!text) return;
+    const rawText = groupDraftInput.trim();
+    if (!rawText) return;
+    const text = groupIsolateMemory
+      ? wrapGroupMemoryIsolationPrompt(rawText, resolveLang(languagePref))
+      : rawText;
     groupDraftInput = "";
     void runAction(() =>
       api.sendGroupMessage({
@@ -3053,7 +3745,122 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-sp-tab]").forEach((el) => {
     el.onclick = () => {
-      skillsTab = el.dataset.spTab as "skills" | "plugins";
+      skillsTab = el.dataset.spTab as "skills" | "plugins" | "sync_hub";
+      render();
+    };
+  });
+
+  document.getElementById("cap-source-select")?.addEventListener("change", (e) => {
+    capSourceAccountId = (e.target as HTMLSelectElement).value;
+    render();
+  });
+  document.getElementById("cap-target-select")?.addEventListener("change", (e) => {
+    capTargetAccountId = (e.target as HTMLSelectElement).value;
+    render();
+  });
+  document.getElementById("btn-cap-toggle-paste")?.addEventListener("click", () => {
+    capPasteOpen = !capPasteOpen;
+    render();
+  });
+  document.getElementById("cap-paste-textarea")?.addEventListener("input", (e) => {
+    capPasteText = (e.target as HTMLTextAreaElement).value;
+  });
+  document.getElementById("btn-cap-send-audit")?.addEventListener("click", () => {
+    const srcId =
+      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.activeAccountId ||
+      snapshot?.accounts[0]?.id;
+    if (!srcId) return;
+    capSourceAccountId = srcId;
+    const prompt = buildAuditCapabilitiesPrompt(resolveLang(languagePref));
+    void runAction(async () => {
+      await api.selectAccount(srcId);
+      const res = await api.injectTextToActiveMuse(prompt, true);
+      if (!res.ok) throw new Error(res.error || bi("发送盘点指令失败，请先打开该账号", "Failed to send audit prompt"));
+    }, bi("已发送能力盘点指令，等 Muse 回复后回到「跨号能力同步」点击「读取回复并入库」", "Audit prompt sent. Click 'Import Latest Reply' once Muse finishes."));
+  });
+  document.getElementById("btn-cap-read-reply")?.addEventListener("click", () => {
+    const srcId =
+      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.activeAccountId ||
+      snapshot?.accounts[0]?.id;
+    if (!srcId) return;
+    const srcAcc = snapshot?.accounts.find((a) => a.id === srcId);
+    void runAction(async () => {
+      if (snapshot?.activeAccountId !== srcId) {
+        await api.selectAccount(srcId);
+      }
+      const res = await api.readActiveMuseLatestReply();
+      if (!res.ok || !res.text) {
+        throw new Error(bi("未读取到回复内容，可展开「手动粘贴 JSON」导入", "Could not read latest reply. You can paste JSON manually."));
+      }
+      const items = parseCapabilitiesReply(res.text, srcId, srcAcc?.alias || "Muse");
+      if (items.length === 0) {
+        throw new Error(bi("回复中未解析到有效 JSON 能力列表，请确认 Muse 已回复完毕", "No valid Skill/MCP JSON array found in latest reply."));
+      }
+      const n = mergeSharedCapabilities(items);
+      showToast(bi(`已从「${srcAcc?.alias || "Muse"}」收录 ${n} 项能力`, `Imported ${n} capabilities from ${srcAcc?.alias || "Muse"}`));
+      render();
+    });
+  });
+  document.getElementById("btn-cap-import-pasted")?.addEventListener("click", () => {
+    const srcId =
+      (document.getElementById("cap-source-select") as HTMLSelectElement | null)?.value ||
+      snapshot?.activeAccountId ||
+      snapshot?.accounts[0]?.id ||
+      "manual";
+    const srcAcc = snapshot?.accounts.find((a) => a.id === srcId);
+    const items = parseCapabilitiesReply(capPasteText, srcId, srcAcc?.alias || "Muse");
+    if (items.length === 0) {
+      showToast(bi("未解析到有效 JSON 数组，请检查格式", "No valid JSON array found"), true);
+      return;
+    }
+    const n = mergeSharedCapabilities(items);
+    capPasteText = "";
+    capPasteOpen = false;
+    showToast(bi(`已收录 ${n} 项共享能力`, `Imported ${n} shared capabilities`));
+    render();
+  });
+  document.getElementById("btn-cap-batch-sync")?.addEventListener("click", () => {
+    const targetId =
+      (document.getElementById("cap-target-select") as HTMLSelectElement | null)?.value ||
+      capTargetAccountId;
+    if (!targetId) return;
+    const unsynced = sharedCapabilities.filter((c) => !c.syncedAccountIds.includes(targetId));
+    if (unsynced.length === 0) return;
+    const prompt = buildBatchImportCapabilitiesPrompt(unsynced, resolveLang(languagePref));
+    void runAction(async () => {
+      await api.selectAccount(targetId);
+      const res = await api.injectTextToActiveMuse(prompt, false);
+      if (!res.ok) throw new Error(res.error || bi("填入同步指令失败", "Failed to fill sync prompt"));
+      for (const item of unsynced) {
+        if (!item.syncedAccountIds.includes(targetId)) item.syncedAccountIds.push(targetId);
+      }
+      saveSharedCapabilities();
+    }, bi(`已将 ${unsynced.length} 项能力同步指令填入目标账号输入框，确认后发送即可`, `Filled ${unsynced.length} capabilities into target account composer`));
+  });
+  document.querySelectorAll<HTMLElement>("[data-sync-one-cap]").forEach((el) => {
+    el.onclick = () => {
+      const cap = sharedCapabilities.find((c) => c.id === el.dataset.syncOneCap);
+      const targetId =
+        (document.getElementById("cap-target-select") as HTMLSelectElement | null)?.value ||
+        capTargetAccountId ||
+        snapshot?.accounts.find((a) => a.id !== cap?.sourceAccountId)?.id;
+      if (!cap || !targetId) return;
+      const prompt = buildBatchImportCapabilitiesPrompt([cap], resolveLang(languagePref));
+      void runAction(async () => {
+        await api.selectAccount(targetId);
+        const res = await api.injectTextToActiveMuse(prompt, false);
+        if (!res.ok) throw new Error(res.error || bi("填入同步指令失败", "Failed to fill sync prompt"));
+        if (!cap.syncedAccountIds.includes(targetId)) cap.syncedAccountIds.push(targetId);
+        saveSharedCapabilities();
+      }, bi(`已将「${cap.name}」同步指令填入目标账号输入框`, `Filled '${cap.name}' sync prompt into target account`));
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-delete-cap]").forEach((el) => {
+    el.onclick = () => {
+      sharedCapabilities = sharedCapabilities.filter((c) => c.id !== el.dataset.deleteCap);
+      saveSharedCapabilities();
       render();
     };
   });
@@ -3261,6 +4068,12 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ silentSyncIntervalMins: Number((e.target as HTMLSelectElement).value) })
     );
+  });
+  document.getElementById("set-language")?.addEventListener("change", (e) => {
+    const next = (e.target as HTMLSelectElement).value as LanguageMode;
+    languagePref = next;
+    saveLanguagePref(next);
+    render();
   });
   document.getElementById("set-theme")?.addEventListener("change", (e) => {
     void runAction(() =>
@@ -3751,8 +4564,40 @@ function setupNativeWindowInteractions(): void {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal && !appLocked) {
+      e.preventDefault();
+      void openModal(null);
+      return;
+    }
     const mod = e.metaKey || e.ctrlKey;
-    if (!mod || e.altKey) return;
+    if (!mod || e.altKey || appLocked) return;
+    const k = e.key.toLowerCase();
+    if (k === "k") {
+      e.preventDefault();
+      if (modal?.kind === "command_palette") void openModal(null);
+      else void openModal({ kind: "command_palette", query: "" });
+      return;
+    }
+    if (k === "m") {
+      e.preventDefault();
+      document.getElementById("btn-toggle-mini-mode")?.click();
+      return;
+    }
+    if (e.key === "=" || e.key === "+") {
+      e.preventDefault();
+      void api.setActiveMuseZoom(0.1).then((r) => showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`));
+      return;
+    }
+    if (e.key === "-") {
+      e.preventDefault();
+      void api.setActiveMuseZoom(-0.1).then((r) => showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`));
+      return;
+    }
+    if (e.key === "0") {
+      e.preventDefault();
+      void api.setActiveMuseZoom(0).then((r) => showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`));
+      return;
+    }
     if (e.key === "\\") {
       e.preventDefault();
       void toggleSidebar();
