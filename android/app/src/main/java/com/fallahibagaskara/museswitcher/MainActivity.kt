@@ -78,6 +78,7 @@ class MainActivity : Activity() {
         object ProxyTutorial : Screen()
         data class Proxy(val id: String) : Screen()
         object Groups : Screen()
+        object Settings : Screen()
         data class Account(val id: String) : Screen()
         data class Thread(val groupId: String) : Screen()
         data class GroupSettings(val groupId: String?) : Screen() // null = new
@@ -423,11 +424,23 @@ class MainActivity : Activity() {
             Screen.ProxyTutorial -> proxyTutorialScreen()
             is Screen.Proxy -> proxyScreen(s.id)
             Screen.Groups -> groupsScreen()
+            Screen.Settings -> settingsScreen()
             is Screen.Account -> accountScreen(s.id)
             is Screen.Thread -> threadScreen(s.groupId)
             is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
         }
-        uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
+        // rzbal fork: two-tab shell (Chat / Grup) on the top-level screens.
+        if (s == Screen.Dashboard || s == Screen.Groups) {
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(ui.bg)
+            }
+            root.addView(view, LinearLayout.LayoutParams(ui.match, 0, 1f))
+            root.addView(bottomNav(s == Screen.Groups))
+            uiLayer.addView(root, FrameLayout.LayoutParams(ui.match, ui.match))
+        } else {
+            uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
+        }
         refreshAutoApproveWatch()
         syncWebLayer()
     }
@@ -652,11 +665,32 @@ class MainActivity : Activity() {
         return col
     }
 
+    /** rzbal fork bottom navigation: Chat (accounts) / Grup (group chats). */
+    private fun bottomNav(grupActive: Boolean): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(ui.card)
+            setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12))
+        }
+        fun tab(label: String, active: Boolean, target: Screen): View {
+            val b = ui.button(label, primary = active) { show(target) }
+            return b
+        }
+        bar.addView(tab("Chat", !grupActive, Screen.Dashboard), ui.lp(0, weight = 1f, end = 8))
+        bar.addView(tab("Grup", grupActive, Screen.Groups), ui.lp(0, weight = 1f))
+        return bar
+    }
+
     private fun dashboardScreen(): View {
         val col = ui.column()
-        // iOS navigation title + "+" toolbar button.
+        // rzbal fork: two-title header (Muse / Grup), gear opens Settings.
         val titleRow = ui.row()
-        titleRow.addView(ui.title("Muse Switcher", 27f), ui.lp(0, weight = 1f))
+        val titleCol = ui.column()
+        titleCol.addView(ui.title("Muse", 27f))
+        titleCol.addView(ui.mutedLabel("${store.accounts.size} akun", 13f))
+        titleRow.addView(titleCol, ui.lp(0, weight = 1f))
+        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
         titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.wrap))
         col.addView(titleRow)
         col.addView(ui.spacer(16))
@@ -684,22 +718,6 @@ class MainActivity : Activity() {
             resources.displayMetrics.density
         val carouselCardWidth = ui.dp(
             minOf(340f, (screenDp - 72f).coerceAtLeast(220f)).toInt())
-        val autoApproveInner = ui.column()
-        val groupChatsInner = ui.column()
-        val backupInner = ui.column()
-
-        // ---- Group Chats card (iOS DashboardView.groupChatsCard) ----
-        // Static full-width card under Check for updates.
-        groupChatsInner.addView(ui.label("Group Chats", 17f, ui.text, true))
-        groupChatsInner.addView(ui.spacer(12))
-        val gcRow = ui.row()
-        gcRow.addView(ui.gradientTile("👥", 52, 22f))
-        gcRow.addView(
-            ui.mutedLabel("Your groups, with @mentions, roles, review and A2A relay.", 15f),
-            ui.lp(0, weight = 1f, start = 14))
-        gcRow.addView(ui.label("›", 22f, ui.muted))
-        groupChatsInner.addView(gcRow)
-
         if (store.accounts.isEmpty()) {
             // iOS emptyState.
             val empty = ui.column()
@@ -765,15 +783,6 @@ class MainActivity : Activity() {
             col.addView(ui.heroCard(heroInner))
             col.addView(ui.spacer(24))
         }
-
-        // Check for updates: static full-width row (the update banner
-        // itself stays at the top when shown).
-        addUpdatesSection(col)
-        col.addView(ui.spacer(24))
-
-        // Group Chats: static full-width card.
-        col.addView(ui.cardView(groupChatsInner) { show(Screen.Groups) })
-        col.addView(ui.spacer(24))
 
         if (store.accounts.isNotEmpty()) {
             val n = store.accounts.size
@@ -919,6 +928,24 @@ class MainActivity : Activity() {
             applyAccountSearch()
         }
 
+        col.addView(ui.spacer(12))
+        col.addView(ui.mutedLabel(
+            "Multi-Muse ${currentVersion ?: ""} · Android", 11f))
+        val page = ui.column(col)
+        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        return ui.scroll(page)
+    }
+
+
+    /** rzbal fork: Settings holds Updates, Backup and Auto-approve. */
+    private fun settingsScreen(): View {
+        val col = ui.column()
+        col.addView(header("Settings") { show(Screen.Dashboard) })
+        col.addView(ui.spacer(16))
+        val autoApproveInner = ui.column()
+        val backupInner = ui.column()
+        addUpdatesSection(col)
+        col.addView(ui.spacer(24))
         // ---- Auto-approve audit (populated here, attached last) ----
         val aaInner = autoApproveInner
         aaInner.addView(ui.label("Auto-approve", 17f, ui.text, true))
@@ -989,14 +1016,13 @@ class MainActivity : Activity() {
 
         // Backup, then Auto-approve last: both static full-width.
         // (With no accounts, Group Chats already added the 24dp gap.)
-        if (store.accounts.isNotEmpty()) col.addView(ui.spacer(24))
+
         col.addView(ui.cardView(backupInner) { backupMenu() })
         col.addView(ui.spacer(24))
         col.addView(ui.cardView(autoApproveInner))
-
         col.addView(ui.spacer(12))
         col.addView(ui.mutedLabel(
-            "Muse Switcher ${currentVersion ?: ""} · Android", 11f))
+            "Multi-Muse ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
@@ -2470,7 +2496,18 @@ class MainActivity : Activity() {
 
     private fun groupsScreen(): View {
         val col = ui.column()
-        col.addView(header("Group chats") { show(Screen.Dashboard) })
+        // rzbal fork: two-title header, Grup side.
+        val titleRow = ui.row()
+        val titleCol = ui.column()
+        titleCol.addView(ui.title("Grup", 27f))
+        titleCol.addView(ui.mutedLabel("${store.groups.size} grup", 13f))
+        titleRow.addView(titleCol, ui.lp(0, weight = 1f))
+        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
+        titleRow.addView(ui.button("+", primary = true) {
+            if (store.accounts.isEmpty()) toast("Add at least one account first.")
+            else show(Screen.GroupSettings(null))
+        }, ui.lp(ui.wrap))
+        col.addView(titleRow)
         col.addView(ui.spacer(8))
         col.addView(ui.mutedLabel("One prompt to several accounts, answers side by side. Prompts go into each account's chat that is already open, like the Mac app — a group does not start new muse.ai chats. At most ${GroupEngine.MAX_CONCURRENT} accounts run at once; the rest queue."))
         col.addView(ui.spacer(14))
