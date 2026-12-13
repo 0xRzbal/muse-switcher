@@ -22,19 +22,20 @@ check(f"{len(xmls)} XML files parse", True)
 adapter = json.loads((ROOT/"app/src/main/assets/adapter.json").read_text())
 check("adapter.json parses, 34 transient words", len(adapter["transientStatusWords"]) == 34)
 man = (ROOT/"app/src/main/AndroidManifest.xml").read_text()
-check("manifest: minimal permissions (INTERNET + opt-in background auto-approve)",
+check("manifest: minimal permissions (INTERNET + opt-in background auto-approve + update install)",
       all(s in man for s in ("INTERNET", "FOREGROUND_SERVICE",
           "FOREGROUND_SERVICE_SPECIAL_USE", "POST_NOTIFICATIONS",
-          "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"))
-      and man.count("uses-permission") == 5
+          "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+          "REQUEST_INSTALL_PACKAGES"))
+      and man.count("uses-permission") == 6
       and ".AutoApproveService" in man
       and 'foregroundServiceType="specialUse"' in man)
 check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and 'allowBackup="false"' in man)
 gradle = (ROOT/"app/build.gradle.kts").read_text()
 check("universal APK: no abiFilters / ndk / splits",
       not re.search(r"abiFilters|ndk\s*\{|splits\s*\{", gradle))
-check("version 1.7.6/38, min26 target35",
-      all(s in gradle for s in ('versionName = "1.7.6"',"versionCode = 38","minSdk = 26","targetSdk = 35","compileSdk = 35")))
+check("version 1.7.9/40, min26 target35",
+      all(s in gradle for s in ('versionName = "1.7.9"',"versionCode = 40","minSdk = 26","targetSdk = 35","compileSdk = 35")))
 check("deps only webkit+coroutines", gradle.count("implementation(") == 2)
 
 # ---------- JS syntax ----------
@@ -355,6 +356,107 @@ for host, want in [("gate.example.com",True),("203.0.113.10",True),("999.1.1.1",
                    ("-bad.com",False),("bad..com",False),("a_b.example.com",True),
                    ("::1",True),("host:8080",False),("http://x.com",False)]:
     check(f"proxy host {host!r} -> {want}", valid_host(host) == want)
+
+# ---------- update check (GitHub Releases, once a day, silent) ----------
+update_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher/UpdateCheck.kt").read_text()
+check("update: public releases API, no token/cookies, direct connection",
+      "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest" in update_kt
+      and '"Authorization"' not in update_kt and '"Cookie"' not in update_kt
+      and "openConnection() as HttpURLConnection" in update_kt
+      and "ProxyController.getInstance" not in update_kt)
+check("update: once-a-day cache + dismissed version + pending download in prefs",
+      all(s in update_kt for s in ("KEY_LAST_CHECK", "CHECK_INTERVAL_MS",
+          "KEY_DISMISSED_VERSION", "KEY_PENDING_DOWNLOAD_ID", "cachedInfo")))
+check("update: install permission gate + settings + installer intent",
+      all(s in src for s in ("canRequestPackageInstalls",
+          "ACTION_MANAGE_UNKNOWN_APP_SOURCES", "getUriForDownloadedFile",
+          "ACTION_DOWNLOAD_COMPLETE", "FLAG_GRANT_READ_URI_PERMISSION",
+          "application/vnd.android.package-archive",
+          "Update v${info.version} available")))
+check("update: log carries tag + verdict", "decision=update-check tag=v" in update_kt)
+# Manual "Check for updates": bypasses the daily throttle, reports
+# up-to-date/failure, resurfaces a dismissed version for that tap
+# only (dismissal kept in prefs), anti double-tap via checking flag.
+main_kt = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher/MainActivity.kt").read_text()
+check_now = update_kt.split("suspend fun checkNow",1)[1].split("private fun fetchLatest",1)[0]
+check("update manual: checkNow exists, no throttle gate inside",
+      "sealed class ManualResult" in update_kt
+      and "CHECK_INTERVAL_MS" not in check_now
+      and "KEY_LAST_CHECK" in check_now  # success refreshes throttle
+      and "storeCached(context, info)" in check_now
+      and "ManualResult.Busy" in check_now
+      and "ManualResult.Failed" in check_now)
+check("update manual: dashboard row + installed version + result messages",
+      all(s in main_kt for s in ('"Check for updates"', '"Checking…"',
+          "Installed version v", "You're on the latest version (v",
+          "Couldn't check for updates", "manualCheckForUpdate()",
+          "UpdateCheck.checkNow(this@MainActivity)")))
+check("update manual: loading/anti-spam + dismissed override kept in memory",
+      all(s in main_kt for s in ("if (updateChecking) return",
+          "button.isEnabled = !updateChecking", "manualUpdateOverride",
+          "if (manualUpdateOverride == info.version) manualUpdateOverride = null"))
+      and "remove(KEY_DISMISSED_VERSION)" not in update_kt)
+
+# Python mirror of UpdateCheck.parseVersion / isNewer / pickApkAsset.
+def parse_version(raw):
+    if raw is None: return None
+    m = re.fullmatch(r"[vV]?(\d+(?:\.\d+)*)", raw.strip())
+    if not m: return None
+    parts = m.group(1).split(".")
+    if len(parts) > 6 or any(len(p) > 9 for p in parts): return None
+    return [int(p) for p in parts]
+def is_newer(candidate, current):
+    a, b = parse_version(candidate), parse_version(current)
+    if a is None or b is None: return False
+    n = max(len(a), len(b))
+    a += [0] * (n - len(a)); b += [0] * (n - len(b))
+    return a > b
+for cand, cur, want in [
+    ("v1.7.5", "1.7.6", False),   # negative test: latest below installed, no banner
+    ("v1.7.6", "1.7.6", False),
+    ("v1.7.7", "1.7.6", True),
+    ("v1.7.10", "1.7.6", True),   # numeric order, not string order
+    ("v1.7.10", "1.7.9", True),
+    ("v1.8", "1.7.99", True),
+    ("v2.0.0", "1.9.9", True),
+    ("1.7.7", "1.7.6", True),
+    ("v1.7", "1.7.0", False),
+    ("v1.7.0.1", "1.7.0", True),
+    ("release-1.7.7", "1.7.6", False),
+    ("v1.7.7-beta", "1.7.6", False),
+    ("v1..7", "1.7.6", False),
+    ("", "1.7.6", False), (None, "1.7.6", False), ("v", "1.7.6", False),
+    ("v1.7.x", "1.7.6", False),
+    ("v1.7.7", "not-a-version", False),
+]:
+    check(f"update is_newer {cand!r} vs {cur!r} -> {want}", is_newer(cand, cur) == want)
+
+APK_PREFIX = "https://github.com/fallahibagaskara/muse-switcher/releases/download/"
+def pick_apk(assets, version):
+    best, best_score = None, -1
+    for a in assets or []:
+        name, url = a.get("name", ""), a.get("browser_download_url", "")
+        lower = name.lower()
+        if not lower.endswith(".apk") or not url.startswith(APK_PREFIX): continue
+        score = (2 if ("museswitcher" in lower or "muse-switcher" in lower) else 0) \
+              + (1 if version in name else 0)
+        if score > best_score: best, best_score = (name, url), score
+    return best
+def asset(name):
+    return {"name": name, "browser_download_url": APK_PREFIX + "v1.7.7/" + name}
+rel_assets = [asset("MuseSwitcher-1.7.7.dmg"), asset("MuseSwitcher-1.7.7.exe"),
+              asset("MuseSwitcher-1.7.7.ipa"), asset("other-1.7.7.apk"),
+              asset("MuseSwitcher-1.7.7.apk.sha256"), asset("MuseSwitcher-1.7.7.apk")]
+check("update asset: MuseSwitcher+version .apk wins, sha256/ipa/exe ignored",
+      pick_apk(rel_assets, "1.7.7")[0] == "MuseSwitcher-1.7.7.apk")
+check("update asset: any .apk fallback",
+      pick_apk([asset("x.ipa"), asset("plain.apk")], "1.7.7")[0] == "plain.apk")
+check("update asset: no .apk -> None (release page fallback)",
+      pick_apk([asset("x.ipa"), asset("x.exe")], "1.7.7") is None)
+check("update asset: off-repo .apk URL rejected",
+      pick_apk([{"name": "MuseSwitcher-1.7.7.apk",
+                 "browser_download_url": "https://example.com/MuseSwitcher-1.7.7.apk"}],
+               "1.7.7") is None)
 
 print(f"\n{len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

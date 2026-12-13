@@ -52,8 +52,16 @@ data class UpdateInfo(
  *    any) simply stays as it was.
  *  - A found update is cached too, so the banner can be drawn on
  *    later opens the same day without another network check. A
- *    dismissed version is remembered and never shown again; the next
- *    version is a different string, so it shows normally.
+ *    dismissed version is remembered and never shown again by the
+ *    automatic check; the next version is a different string, so it
+ *    shows normally.
+ *  - The dashboard's manual "Check for updates" button ([checkNow])
+ *    skips the once-a-day throttle and reports its result to the
+ *    user instead of staying silent. It uses the exact same public
+ *    endpoint and direct connection, and a manual check that finds
+ *    the dismissed version still returns it so the banner can be
+ *    shown for that explicit tap; the dismissal itself is kept, so
+ *    later automatic checks go on hiding that version.
  */
 object UpdateCheck {
     const val TAG = "MuseSwitcherUpdate"
@@ -318,6 +326,67 @@ object UpdateCheck {
             // Stamp the attempt, success or failure: at most one
             // network check per day, even on a dead network.
             p.edit().putLong(KEY_LAST_CHECK, now).apply()
+            synchronized(lock) { checking = false }
+        }
+    }
+
+    /** Outcome of a manual [checkNow], for the dashboard row. */
+    sealed class ManualResult {
+        /** A strictly newer release exists; show the banner, even
+         *  when this version was dismissed with Later before. */
+        data class UpdateAvailable(val info: UpdateInfo) : ManualResult()
+        /** The latest release is not newer than the installed one. */
+        object UpToDate : ManualResult()
+        /** Network/HTTP/parse failure, or no readable installed
+         *  version. Cache and throttle are left untouched. */
+        object Failed : ManualResult()
+        /** Another check (automatic or manual) is already running. */
+        object Busy : ManualResult()
+    }
+
+    /**
+     * Manual check from the dashboard button: runs now, ignoring
+     * the once-a-day throttle, and reports the outcome instead of
+     * failing silently. On success the cached banner state and the
+     * throttle stamp are refreshed exactly like an automatic check
+     * (a not-newer result clears any cached update). On failure
+     * neither is touched, so a previously cached banner survives
+     * and the next automatic check is not pushed a day out by a
+     * manual tap on a dead network. The dismissed version is NOT
+     * cleared: [ManualResult.UpdateAvailable] carries it back for
+     * this tap, while [cachedInfo] keeps hiding it afterwards.
+     * Never throws for network/parse problems.
+     */
+    suspend fun checkNow(context: Context): ManualResult {
+        synchronized(lock) {
+            if (checking) return ManualResult.Busy
+            checking = true
+        }
+        try {
+            val current = installedVersion(context)
+            if (current == null || parseVersion(current) == null) {
+                Log.d(TAG, "decision=update-check manual skipped reason=no-version")
+                return ManualResult.Failed
+            }
+            val info = try {
+                withContext(Dispatchers.IO) { fetchLatest(current) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(TAG, "decision=update-check manual failed " +
+                    "type=${e.javaClass.simpleName}")
+                return ManualResult.Failed
+            }
+            storeCached(context, info)
+            prefs(context).edit()
+                .putLong(KEY_LAST_CHECK, System.currentTimeMillis())
+                .apply()
+            return if (info != null) {
+                ManualResult.UpdateAvailable(info)
+            } else {
+                ManualResult.UpToDate
+            }
+        } finally {
             synchronized(lock) { checking = false }
         }
     }

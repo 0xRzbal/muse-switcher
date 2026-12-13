@@ -43,6 +43,7 @@ struct DashboardView: View {
                 }
                 backupSection
                 autoApproveSection
+                updatesSection
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -614,6 +615,69 @@ struct DashboardView: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .appCard()
+        }
+    }
+
+    // MARK: - Updates
+
+    /// Manual counterpart of the once-a-day automatic check: tapping
+    /// checks GitHub right away (no daily throttle) and always reports
+    /// back in place — a newer release also raises the banner at the
+    /// top of the dashboard, even if that version was dismissed with
+    /// Later before, because the user explicitly asked just now.
+    private var updatesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Updates")
+                .font(.title3.weight(.bold))
+
+            VStack(spacing: 0) {
+                Button {
+                    updateChecker.checkManually()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.green))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(updateChecker.isChecking ? "Checking for updates…" : "Check for updates")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text("Muse Switcher v\(updateChecker.currentVersion ?? "—")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        if updateChecker.isChecking {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                // One check at a time: while a check (manual or the
+                // daily automatic one) is running the row is disabled,
+                // so double taps cannot stack up requests.
+                .disabled(updateChecker.isChecking)
+                .accessibilityHint("Checks GitHub for a newer Muse Switcher release now")
+            }
+            .appCard()
+
+            if let message = updateChecker.manualCheckMessage {
+                Label(message, systemImage: updateChecker.manualCheckFailed
+                    ? "exclamationmark.triangle.fill"
+                    : "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(updateChecker.manualCheckFailed ? Color.orange : Color.green)
+                    .padding(.horizontal, 4)
+            }
         }
     }
 
@@ -1525,13 +1589,18 @@ struct ProxySettingsView: View {
 /// on an ephemeral URLSession with no cookie or credential storage. It
 /// never touches any account's WKWebsiteDataStore, cookies or proxy, so
 /// no account session can leak into the request and the check cannot
-/// be routed through (or fail because of) an account proxy. Any
-/// failure — offline, rate-limited, malformed response — is silent:
-/// the dashboard simply shows no banner.
+/// be routed through (or fail because of) an account proxy. The
+/// automatic check fails silently — offline, rate-limited or a
+/// malformed response just means no banner — while a manual check
+/// from the dashboard's Updates section skips the daily throttle and
+/// always reports its result (newer release, already latest, or
+/// failure) instead of staying quiet.
 ///
 /// The last release found is cached, so the banner survives relaunches
-/// between the daily checks. Later dismisses that one version for
-/// good; the next newer version shows again.
+/// between the daily checks. Later dismisses that one version for the
+/// automatic banner; the next newer version shows again, and a manual
+/// check that finds the dismissed version shows it again too, since
+/// the user explicitly asked.
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
@@ -1542,10 +1611,19 @@ final class UpdateChecker: ObservableObject {
         let releaseURL: URL
     }
 
-    /// Non-nil only when a newer, non-dismissed release is known.
+    /// Non-nil only when a newer release is known and should be
+    /// shown: not dismissed, or re-found by an explicit manual check.
     @Published private(set) var availableUpdate: AvailableUpdate?
 
-    private var isChecking = false
+    /// True while any check (automatic or manual) is in flight; the
+    /// dashboard disables its Check for updates row meanwhile.
+    @Published private(set) var isChecking = false
+
+    /// Result of the last manual check, shown under the Updates row.
+    /// Nil until the user taps Check for updates (and while that
+    /// check is running); the automatic check never sets it.
+    @Published private(set) var manualCheckMessage: String?
+    @Published private(set) var manualCheckFailed = false
     private let defaults = UserDefaults.standard
 
     private enum Keys {
@@ -1585,7 +1663,22 @@ final class UpdateChecker: ObservableObject {
         isChecking = true
         // Unstructured task on purpose: navigating into an account
         // must not cancel the one daily check halfway through.
-        Task { await performCheck() }
+        Task { await performCheck(manual: false) }
+    }
+
+    /// Manual check from the dashboard: runs right away, ignoring the
+    /// once-a-day throttle, and always leaves a visible result in
+    /// manualCheckMessage. A newer release raises the usual banner —
+    /// even one previously dismissed with Later, because the user
+    /// explicitly asked — and a successful check refreshes the cache
+    /// and the daily throttle just like the automatic one. Taps while
+    /// a check is already running are ignored.
+    func checkManually() {
+        guard !isChecking else { return }
+        isChecking = true
+        manualCheckMessage = nil
+        manualCheckFailed = false
+        Task { await performCheck(manual: true) }
     }
 
     /// Later: hide this version permanently. A newer release still shows.
@@ -1595,14 +1688,22 @@ final class UpdateChecker: ObservableObject {
         availableUpdate = nil
     }
 
-    private func performCheck() async {
+    private func performCheck(manual: Bool) async {
         defer { isChecking = false }
-        // Stamp the attempt before requesting, so even a failed check
-        // counts against the once-a-day budget and a broken network
-        // can never turn dashboard appearances into request spam.
-        defaults.set(Date(), forKey: Keys.lastCheckAt)
+        if !manual {
+            // Stamp the automatic attempt before requesting, so even a
+            // failed check counts against the once-a-day budget and a
+            // broken network can never turn dashboard appearances into
+            // request spam. A manual check stamps only on success
+            // (below), so a failed tap does not push the next
+            // automatic check a day out.
+            defaults.set(Date(), forKey: Keys.lastCheckAt)
+        }
 
-        guard let apiURL = URL(string: "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest") else { return }
+        guard let apiURL = URL(string: "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest") else {
+            reportManualFailure(manual: manual)
+            return
+        }
         var request = URLRequest(url: apiURL)
         request.timeoutInterval = 15
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -1627,31 +1728,67 @@ final class UpdateChecker: ObservableObject {
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                reportManualFailure(manual: manual)
+                return
+            }
             let release = try JSONDecoder().decode(Release.self, from: data)
             // /releases/latest already skips drafts and prereleases;
             // guard anyway so a prerelease can never prompt an update.
             guard release.draft != true, release.prerelease != true,
                   let parsed = Self.parseVersion(release.tag_name),
                   let releaseURL = URL(string: release.html_url),
-                  Self.isReleasePageURL(releaseURL) else { return }
+                  Self.isReleasePageURL(releaseURL),
+                  let current = currentVersion,
+                  Self.parseVersion(current) != nil else {
+                reportManualFailure(manual: manual)
+                return
+            }
             let version = parsed.map { String($0) }.joined(separator: ".")
+            // Success refreshes the cache and the daily throttle,
+            // whichever kind of check this was.
+            defaults.set(Date(), forKey: Keys.lastCheckAt)
             defaults.set(version, forKey: Keys.cachedVersion)
             defaults.set(releaseURL.absoluteString, forKey: Keys.cachedReleaseURL)
-            availableUpdate = Self.visibleUpdate(version: version, releaseURL: releaseURL, defaults: defaults)
+            // A manual check ignores the Later dismissal: the user
+            // asked just now, so the banner shows even for a version
+            // dismissed before. The dismissal itself is kept, so the
+            // automatic banner stays hidden on later launches until
+            // the next manual check or a newer release.
+            availableUpdate = Self.visibleUpdate(version: version, releaseURL: releaseURL, defaults: defaults, ignoringDismissal: manual)
+            if manual {
+                manualCheckFailed = false
+                if let update = availableUpdate {
+                    manualCheckMessage = "Update v\(update.version) available — see the banner at the top."
+                } else {
+                    manualCheckMessage = "You're on the latest version (\(current))."
+                }
+            }
         } catch {
-            // Silent by design: no banner change, no error UI. A
+            // Automatic: silent by design, no banner change, and a
             // previously cached banner (if any) stays as it was.
+            // Manual: say so visibly instead of leaving the tap
+            // looking like it did nothing.
+            reportManualFailure(manual: manual)
             return
         }
     }
 
+    /// Visible failure for a manual check; a no-op for the automatic
+    /// one. Never touches the cached banner or the throttle.
+    private func reportManualFailure(manual: Bool) {
+        guard manual else { return }
+        manualCheckFailed = true
+        manualCheckMessage = "Couldn't check for updates. Check your connection and try again."
+    }
+
     /// The update to show, or nil when it is not newer than this build
-    /// or its version was dismissed with Later.
-    private static func visibleUpdate(version: String, releaseURL: URL, defaults: UserDefaults) -> AvailableUpdate? {
+    /// or (unless ignoringDismissal, for a manual check) its version
+    /// was dismissed with Later.
+    private static func visibleUpdate(version: String, releaseURL: URL, defaults: UserDefaults, ignoringDismissal: Bool = false) -> AvailableUpdate? {
         guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               isNewer(version, than: current),
-              defaults.string(forKey: Keys.dismissedVersion) != version else { return nil }
+              ignoringDismissal || defaults.string(forKey: Keys.dismissedVersion) != version else { return nil }
         return AvailableUpdate(version: version, releaseURL: releaseURL)
     }
 

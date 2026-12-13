@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -113,6 +114,19 @@ class MainActivity : Activity() {
     private var currentVersion: String? = null
     private var updateInfo: UpdateInfo? = null
     private var updateDownloading = false
+    // Manual "Check for updates" row: in-flight flag (loading state
+    // + anti double-tap), the last result line shown under the
+    // button, and the version a manual check resurfaced after it
+    // had been dismissed with Later. The override is in-memory
+    // only: the dismissal stays in prefs, so the automatic banner
+    // keeps hiding that version on later opens, but the banner the
+    // user just asked for is not taken away again by the
+    // once-a-day check on the next onResume.
+    private var updateChecking = false
+    private var updateCheckMessage: String? = null
+    private var manualUpdateOverride: String? = null
+    private var updateCheckButton: Button? = null
+    private var updateCheckStatus: TextView? = null
     private var updateReceiver: BroadcastReceiver? = null
     private var updateReceiverRegistered = false
     // Foreground auto-approve watcher: accounts whose hidden pages are
@@ -826,8 +840,15 @@ class MainActivity : Activity() {
             "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
                 "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
 
+        // ---- Updates (manual check; the banner itself is at the top) ----
         col.addView(ui.spacer(12))
-        col.addView(ui.mutedLabel("Muse Switcher 1.7.6 · Android", 11f))
+        col.addView(ui.label("Updates", 17f, ui.text, true))
+        col.addView(ui.spacer(12))
+        col.addView(updateCheckCard())
+
+        col.addView(ui.spacer(12))
+        col.addView(ui.mutedLabel(
+            "Muse Switcher ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
@@ -869,8 +890,121 @@ class MainActivity : Activity() {
             val before = updateInfo
             UpdateCheck.checkIfDue(this@MainActivity)
             val after = UpdateCheck.cachedInfo(this@MainActivity)
+            // cachedInfo hides a dismissed version; a banner the
+            // user resurfaced with a manual check stays until they
+            // dismiss it again or a different version takes over.
+            val override = manualUpdateOverride
+            if (after == null && override != null &&
+                before?.version == override &&
+                UpdateCheck.isNewer(override, currentVersion)
+            ) {
+                return@launch
+            }
+            if (after?.version != override) manualUpdateOverride = null
             updateInfo = after
             if (after != before && screen == Screen.Dashboard) show(Screen.Dashboard)
+        }
+    }
+
+    /**
+     * Dashboard "Check for updates" card: installed version, the
+     * button, and the last manual result. The button/status views
+     * are kept in fields so a check can update them in place —
+     * rebuilding the whole dashboard would reset the scroll
+     * position and take this row (and its result) off screen.
+     */
+    private fun updateCheckCard(): View {
+        val inner = ui.column()
+        val row = ui.row()
+        row.addView(ui.colorTile("↻", "#34C759", 36, 18f, 9))
+        val textCol = ui.column()
+        textCol.addView(ui.label("Check for updates", 15f, ui.text, true))
+        textCol.addView(ui.mutedLabel(
+            "Installed version v${currentVersion ?: "?"}", 12f))
+        row.addView(textCol, ui.lp(0, weight = 1f, start = 12))
+        inner.addView(row)
+        inner.addView(ui.spacer(10))
+        val button = ui.button(
+            if (updateChecking) "Checking…" else "Check for updates"
+        ) { manualCheckForUpdate() }
+        if (updateChecking) {
+            button.isEnabled = false
+            button.alpha = 0.6f
+        }
+        updateCheckButton = button
+        inner.addView(button, ui.lp(ui.match))
+        val status = ui.mutedLabel(updateCheckMessage ?: "", 13f)
+        status.visibility =
+            if (updateCheckMessage.isNullOrEmpty()) View.GONE else View.VISIBLE
+        updateCheckStatus = status
+        inner.addView(ui.spacer(8))
+        inner.addView(status)
+        return ui.cardView(inner)
+    }
+
+    /** Refreshes the check row in place (no dashboard rebuild). */
+    private fun refreshUpdateCheckRow() {
+        updateCheckButton?.let { button ->
+            button.text = if (updateChecking) "Checking…" else "Check for updates"
+            button.isEnabled = !updateChecking
+            button.alpha = if (updateChecking) 0.6f else 1f
+        }
+        updateCheckStatus?.let { status ->
+            status.text = updateCheckMessage ?: ""
+            status.visibility =
+                if (updateCheckMessage.isNullOrEmpty()) View.GONE else View.VISIBLE
+        }
+    }
+
+    /**
+     * Manual check: bypasses the once-a-day throttle (same public
+     * GitHub endpoint, no token/cookies/account proxy — see
+     * UpdateCheck). A newer release shows the existing banner at
+     * the top of the dashboard, including a version previously
+     * dismissed with Later; its Update button follows the existing
+     * download/install flow. Up-to-date and failure are reported
+     * on the row itself (and by toast if the user navigated away
+     * while the check ran).
+     */
+    private fun manualCheckForUpdate() {
+        if (updateChecking) return
+        updateChecking = true
+        updateCheckMessage = null
+        refreshUpdateCheckRow()
+        scope.launch {
+            try {
+                when (val result = UpdateCheck.checkNow(this@MainActivity)) {
+                    is UpdateCheck.ManualResult.UpdateAvailable -> {
+                        updateInfo = result.info
+                        manualUpdateOverride = result.info.version
+                        updateCheckMessage =
+                            "Update v${result.info.version} available — see the banner above."
+                        toast("Update v${result.info.version} available")
+                        // The banner lives at the top: rebuild so it
+                        // is actually on screen.
+                        if (screen == Screen.Dashboard) show(Screen.Dashboard)
+                    }
+                    UpdateCheck.ManualResult.UpToDate -> {
+                        updateInfo = null
+                        manualUpdateOverride = null
+                        updateCheckMessage =
+                            "You're on the latest version (v${currentVersion ?: "?"})"
+                        if (screen != Screen.Dashboard) toast(updateCheckMessage!!)
+                    }
+                    UpdateCheck.ManualResult.Failed -> {
+                        updateCheckMessage =
+                            "Couldn't check for updates. Check your connection and try again."
+                        if (screen != Screen.Dashboard) toast(updateCheckMessage!!)
+                    }
+                    UpdateCheck.ManualResult.Busy -> {
+                        updateCheckMessage =
+                            "A check is already in progress — try again in a moment."
+                    }
+                }
+            } finally {
+                updateChecking = false
+                if (screen == Screen.Dashboard) refreshUpdateCheckRow()
+            }
         }
     }
 
@@ -888,6 +1022,7 @@ class MainActivity : Activity() {
         }
         updateDownloading = false
         UpdateCheck.dismiss(this, info.version)
+        if (manualUpdateOverride == info.version) manualUpdateOverride = null
         if (updateInfo?.version == info.version) updateInfo = null
         toast("Update v${info.version} hidden. The next version will show again.")
         if (screen == Screen.Dashboard) show(Screen.Dashboard)
