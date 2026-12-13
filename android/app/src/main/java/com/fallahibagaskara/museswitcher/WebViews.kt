@@ -303,6 +303,7 @@ class WebViewManager(
     /** Accounts whose WebView must not be evicted (on screen / in a group wave). */
     var protectedIds: () -> Set<String> = { emptySet() }
     var onRendererGone: ((String) -> Unit)? = null
+    var onAvatarUpdated: ((String) -> Unit)? = null
     /**
      * MainActivity shows the current host in the account bar and the popup
      * bar (anti-phishing: containment keeps unknown hosts in-app, so the
@@ -1814,6 +1815,21 @@ class WebViewManager(
                 delay(6000)
                 if (webViews[accountId] === view) quota.refresh(accountId, view)
             }
+            // rzbal fork: scrape the agent avatar image for account cards.
+            scope.launch {
+                delay(3000)
+                if (webViews[accountId] !== view) return@launch
+                val raw = view.evalJs(AVATAR_SCRAPE_JS)
+                val url = JsResult.asString(raw)?.trim().orEmpty()
+                if (url.startsWith("https://")) {
+                    val acc = store.account(accountId)
+                    if (acc != null && acc.avatarUrl != url) {
+                        acc.avatarUrl = url
+                        store.saveAccounts()
+                        onAvatarUpdated?.invoke(accountId)
+                    }
+                }
+            }
         }
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
@@ -1948,3 +1964,20 @@ class QuotaService(
         """.trimIndent()
     }
 }
+
+private const val AVATAR_SCRAPE_JS = """
+(() => { try {
+  const imgs = [...document.querySelectorAll('img')].filter(i => i.src && /^https:/.test(i.src));
+  const cand = imgs.map(i => {
+    const r = i.getBoundingClientRect();
+    return { src: i.currentSrc || i.src, alt: (i.alt || ''), w: r.width, h: r.height, top: r.top,
+      cls: ((i.className || '') + ' ' + ((i.parentElement || {}).className || '')) };
+  }).filter(c => c.w >= 28 && c.h >= 28 && c.w <= 160 && c.h <= 160);
+  cand.sort((a, b) => {
+    const sa = (/avatar|profile|agent/i.test(a.cls + ' ' + a.alt) ? 2 : 0) + (a.top < 240 ? 1 : 0);
+    const sb = (/avatar|profile|agent/i.test(b.cls + ' ' + b.alt) ? 2 : 0) + (b.top < 240 ? 1 : 0);
+    return sb - sa;
+  });
+  return cand.length ? cand[0].src : '';
+} catch (e) { return ''; } })()
+"""

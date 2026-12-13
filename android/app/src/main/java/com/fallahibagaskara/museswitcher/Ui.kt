@@ -191,6 +191,28 @@ class Ui(val activity: Activity) {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
     }
 
+    /** Account avatar: agent photo when scraped, letter tile behind it. */
+    fun accountAvatar(acc: MuseAccount, sizeDp: Int = 40): View {
+        val size = dp(sizeDp)
+        val frame = android.widget.FrameLayout(activity)
+        frame.layoutParams = LinearLayout.LayoutParams(size, size)
+        frame.addView(avatar(acc.name, acc.colorHex, sizeDp),
+            android.widget.FrameLayout.LayoutParams(size, size))
+        val url = acc.avatarUrl
+        if (!url.isNullOrEmpty()) {
+            val img = android.widget.ImageView(activity).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL; setColor(line)
+                }
+                clipToOutline = true
+            }
+            frame.addView(img, android.widget.FrameLayout.LayoutParams(size, size))
+            AvatarLoader.load(activity, acc, url) { bmp -> img.setImageBitmap(bmp) }
+        }
+        return frame
+    }
+
     /** Small capsule badge, like the iOS proxy badge on account cards. */
     fun badge(s: String, active: Boolean): TextView = TextView(activity).apply {
         text = s; textSize = 12f
@@ -397,5 +419,64 @@ class Ui(val activity: Activity) {
         setPadding(dp(20), dp(20), dp(20), dp(20))
         elevation = dp(1).toFloat()
         addView(content)
+    }
+}
+
+/** Downloads + caches agent avatar images (through the account proxy). */
+object AvatarLoader {
+    private val memory = HashMap<String, android.graphics.Bitmap>()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun load(context: android.content.Context, acc: MuseAccount, url: String,
+             cb: (android.graphics.Bitmap) -> Unit) {
+        synchronized(memory) { memory[url]?.let { cb(it); return } }
+        Thread {
+            try {
+                val dir = java.io.File(context.cacheDir, "avatars").apply { mkdirs() }
+                val file = java.io.File(dir, acc.id + ".img")
+                val meta = java.io.File(dir, acc.id + ".url")
+                var bmp: android.graphics.Bitmap? = null
+                if (file.exists() && meta.exists() && meta.readText() == url) {
+                    bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                }
+                if (bmp == null) {
+                    val bytes = download(acc, url) ?: return@Thread
+                    file.writeBytes(bytes); meta.writeText(url)
+                    bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+                val b = bmp ?: return@Thread
+                synchronized(memory) { memory[url] = b }
+                main.post { cb(b) }
+            } catch (e: Exception) { }
+        }.start()
+    }
+
+    private fun download(acc: MuseAccount, url: String): ByteArray? {
+        val settings = acc.proxy?.takeIf { it.isActive }
+        val conn = if (settings != null) {
+            val type = if (settings.type == ProxyType.SOCKS5) java.net.Proxy.Type.SOCKS
+                else java.net.Proxy.Type.HTTP
+            val proxy = java.net.Proxy(type,
+                java.net.InetSocketAddress(settings.host, settings.port))
+            (java.net.URL(url).openConnection(proxy) as java.net.HttpURLConnection).also { c ->
+                if (type == java.net.Proxy.Type.HTTP) {
+                    val password = ProxyPasswordCrypto.decrypt(settings.passwordCipher)
+                        ?: if (RelayDefaults.isRelayHost(settings.host)) RelayDefaults.password else null
+                    val user = settings.username
+                    if (!user.isNullOrEmpty() && !password.isNullOrEmpty()) {
+                        val creds = android.util.Base64.encodeToString(
+                            "$user:$password".toByteArray(), android.util.Base64.NO_WRAP)
+                        c.setRequestProperty("Proxy-Authorization", "Basic $creds")
+                    }
+                }
+            }
+        } else {
+            java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        }
+        conn.connectTimeout = 8000
+        conn.readTimeout = 12000
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0 Mobile Safari/537.36")
+        if (conn.responseCode !in 200..299) return null
+        return conn.inputStream.use { it.readBytes() }
     }
 }

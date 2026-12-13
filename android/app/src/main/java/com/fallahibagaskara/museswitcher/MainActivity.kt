@@ -195,6 +195,7 @@ class MainActivity : Activity() {
             }
             ids
         }
+        webViews.onAvatarUpdated = { refreshSoft() }
         webViews.onRendererGone = { id ->
             if ((screen as? Screen.Account)?.id == id) {
                 toast("That account's page was reclaimed by Android. Reopening it…")
@@ -527,7 +528,8 @@ class MainActivity : Activity() {
             sb.append(acc.id).append(':').append(acc.name).append(':')
                 .append(acc.cookies.size).append(':')
                 .append(acc.proxy?.badgeText ?: "-").append(':')
-                .append(acc.autoApprove).append('|')
+                .append(acc.autoApprove).append(':')
+                .append(acc.avatarUrl ?: "-").append('|')
             val q = store.quota[acc.id]
             sb.append(q?.checkedAt ?: 0).append(':')
                 .append(q?.planRemainingPercent ?: -1).append(':')
@@ -761,7 +763,7 @@ class MainActivity : Activity() {
                 val snap = store.quota[acc.id]
                 val inner = ui.column()
                 val r = ui.row()
-                r.addView(ui.avatar(acc.name, acc.colorHex, 40))
+                r.addView(ui.accountAvatar(acc, 40))
                 val names = ui.column()
                 val nameRow = ui.row()
                 nameRow.addView(ui.label(acc.name, 15f, ui.text, true))
@@ -1575,7 +1577,7 @@ class MainActivity : Activity() {
         lateinit var dialog: AlertDialog
         for (acc in store.accounts) {
             val inner = ui.row()
-            inner.addView(ui.avatar(acc.name, acc.colorHex, 36))
+            inner.addView(ui.accountAvatar(acc, 36))
             val names = ui.column()
             names.addView(ui.label(acc.name, 15f, ui.text, true))
             val badgeRow = ui.row()
@@ -1794,7 +1796,7 @@ class MainActivity : Activity() {
                 if (checked) manageSelected.add(acc.id) else manageSelected.remove(acc.id)
             }
             r.addView(box)
-            r.addView(ui.avatar(acc.name, acc.colorHex, 36))
+            r.addView(ui.accountAvatar(acc, 36))
             val nameCol = ui.column()
             nameCol.addView(ui.label(acc.name, 15f, ui.text, true))
             val badgeRow = ui.row()
@@ -2724,7 +2726,7 @@ class MainActivity : Activity() {
         for (member in group.members) {
             val acc = store.account(member.accountId) ?: continue
             val inner = ui.row()
-            inner.addView(ui.avatar(acc.name, acc.colorHex, 36))
+            inner.addView(ui.accountAvatar(acc, 36))
             val names = ui.column()
             names.addView(ui.label("@" + acc.name, 15f, ui.text, true))
             names.addView(ui.mutedLabel(

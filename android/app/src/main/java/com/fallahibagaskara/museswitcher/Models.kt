@@ -112,7 +112,9 @@ data class MuseAccount(
      * with an export/import.
      */
     var autoApprove: Boolean = false,
-    var autoApproveFull: Boolean = false
+    var autoApproveFull: Boolean = false,
+    /** rzbal fork: agent avatar image URL scraped from muse.ai. */
+    var avatarUrl: String? = null
 ) {
     /** Badge wording for the account card. */
     val autoApproveModeLabel: String
@@ -129,6 +131,7 @@ data class MuseAccount(
         proxy?.let { o.put("proxy", it.toJson()) }
         o.put("autoApprove", autoApprove)
         o.put("autoApproveFull", autoApproveFull)
+        avatarUrl?.let { o.put("avatarUrl", it) }
         return o
     }
 
@@ -152,7 +155,8 @@ data class MuseAccount(
                 proxy = o.optJSONObject("proxy")?.let { AccountProxySettings.fromJson(it) },
                 autoApprove = o.optBoolean("autoApprove", false),
                 // Absent in older accounts.json: ON meant Filtered.
-                autoApproveFull = o.optBoolean("autoApproveFull", false)
+                autoApproveFull = o.optBoolean("autoApproveFull", false),
+                avatarUrl = o.optString("avatarUrl").ifEmpty { null }
             )
         }
     }
