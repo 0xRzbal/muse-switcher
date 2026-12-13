@@ -592,7 +592,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(ui.card)
-            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
         }
         val hostLabel = ui.label("Sign in", 16f, ui.text, true)
         popupHostLabel = hostLabel
@@ -726,8 +726,8 @@ class MainActivity : Activity() {
         titleCol.addView(ui.mutedLabel(
             if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login", 13f))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
-        titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.wrap))
+        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
+        titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.dp(46)))
         col.addView(titleRow)
         col.addView(ui.spacer(16))
 
@@ -758,7 +758,7 @@ class MainActivity : Activity() {
                 store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
             }.maxByOrNull { it.second }
             val strip = ui.row()
-            strip.addView(ui.gradientTile("\u26A1", 40, 18f, 12))
+            strip.addView(ui.gradientTile("\u26A1", 36, 16f, 11))
             val stripCol = ui.column()
             if (best != null) {
                 stripCol.addView(ui.mutedLabel("Kuota terbanyak", 12f))
@@ -774,8 +774,8 @@ class MainActivity : Activity() {
                 if (refreshing) { pill.isEnabled = false; pill.alpha = 0.6f }
                 strip.addView(pill)
             }
-            col.addView(ui.cardView(strip) { best?.let { show(Screen.Account(it.first.id)) } })
-            col.addView(ui.spacer(20))
+            col.addView(ui.compactCard(strip) { best?.let { show(Screen.Account(it.first.id)) } })
+            col.addView(ui.spacer(16))
 
             // Accounts header.
             val accHead = ui.row()
@@ -786,43 +786,63 @@ class MainActivity : Activity() {
             col.addView(accHead)
             col.addView(ui.spacer(12))
 
-            // Vertical full-width account cards.
+            // Compact vertical account cards.
             for (acc in store.accounts) {
+                val snap = store.quota[acc.id]
                 val inner = ui.column()
                 val r = ui.row()
-                r.addView(ui.avatar(acc.name, acc.colorHex, 48))
+                r.addView(ui.avatar(acc.name, acc.colorHex, 40))
                 val names = ui.column()
-                names.addView(ui.label(acc.name, 16f, ui.text, true))
-                names.addView(ui.mutedLabel(
-                    acc.email ?: if (acc.cookies.isNotEmpty()) "Login" else "Belum login", 13f))
-                names.addView(ui.spacer(4))
+                val nameRow = ui.row()
+                nameRow.addView(ui.label(acc.name, 15f, ui.text, true))
                 val proxy = acc.proxy
                 if (proxy != null) {
-                    names.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap))
+                    nameRow.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap, start = 8))
                 } else {
-                    names.addView(ui.badge("Direct — tanpa relay", false), ui.lp(ui.wrap))
+                    nameRow.addView(ui.badge("Direct", false), ui.lp(ui.wrap, start = 8))
                 }
-                r.addView(names, ui.lp(0, weight = 1f, start = 12))
-                if (webViews.quota.isRefreshing(acc.id)) {
-                    r.addView(ui.mutedLabel("…", 17f))
-                } else {
-                    r.addView(ui.label("›", 22f, ui.muted))
-                }
-                inner.addView(r)
                 if (acc.autoApprove) {
-                    inner.addView(ui.spacer(8))
-                    inner.addView(ui.label(
-                        "\uD83D\uDEE1 Auto-approve ${acc.autoApproveModeLabel}", 13f, ui.warn, true))
+                    nameRow.addView(ui.badge("\uD83D\uDEE1 ${acc.autoApproveModeLabel}", true), ui.lp(ui.wrap, start = 6))
                 }
-                inner.addView(ui.spacer(12))
-                inner.addView(quotaRows(acc))
-                val card = ui.cardView(inner) { show(Screen.Account(acc.id)) }
+                names.addView(nameRow)
+                names.addView(ui.mutedLabel(
+                    acc.email ?: if (acc.cookies.isNotEmpty()) "Login" else "Belum login", 12f))
+                r.addView(names, ui.lp(0, weight = 1f, start = 10))
+                val pctCol = ui.column()
+                pctCol.gravity = Gravity.END
+                val remaining = snap?.planRemainingPercent
+                if (remaining != null) {
+                    pctCol.addView(ui.label("$remaining%", 19f, ui.quotaColor(remaining), true))
+                    pctCol.addView(ui.mutedLabel("tersisa", 10f))
+                } else {
+                    pctCol.addView(ui.mutedLabel(
+                        if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f))
+                }
+                r.addView(pctCol)
+                inner.addView(r)
+                inner.addView(ui.spacer(8))
+                if (snap == null) {
+                    inner.addView(ui.mutedLabel(
+                        if (webViews.quota.isRefreshing(acc.id)) "Memuat kuota…"
+                        else "Buka akun untuk memuat kuota" +
+                            (acc.lastOpenedAt?.let { " · terakhir dibuka " + ui.relativeTime(it) } ?: ""), 12f))
+                } else {
+                    remaining?.let { inner.addView(ui.quotaBar(it)) }
+                    inner.addView(ui.spacer(6))
+                    val caption = listOfNotNull(
+                        snap.extraRemainingPercent?.let { "Extra $it%" },
+                        snap.planSubtext?.takeIf { it.isNotBlank() },
+                        "dicek " + ui.relativeTime(snap.checkedAt)
+                    ).joinToString(" · ")
+                    inner.addView(ui.mutedLabel(caption, 11f))
+                }
+                val card = ui.compactCard(inner) { show(Screen.Account(acc.id)) }
                 card.contentDescription = acc.name
                 card.setOnLongClickListener {
                     manageSelected.clear(); show(Screen.Manage); true
                 }
                 col.addView(card)
-                col.addView(ui.spacer(12))
+                col.addView(ui.spacer(8))
             }
         }
 
@@ -839,8 +859,10 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(16))
         val autoApproveInner = ui.column()
         val backupInner = ui.column()
+        col.addView(ui.sectionLabel("Update"))
+        col.addView(ui.spacer(8))
         addUpdatesSection(col)
-        col.addView(ui.spacer(24))
+        col.addView(ui.spacer(20))
         // ---- Auto-approve audit (populated here, attached last) ----
         val aaInner = autoApproveInner
         aaInner.addView(ui.label("Auto-approve", 17f, ui.text, true))
@@ -912,8 +934,12 @@ class MainActivity : Activity() {
         // Backup, then Auto-approve last: both static full-width.
         // (With no accounts, Group Chats already added the 24dp gap.)
 
+        col.addView(ui.sectionLabel("Backup"))
+        col.addView(ui.spacer(8))
         col.addView(ui.cardView(backupInner) { backupMenu() })
         col.addView(ui.spacer(24))
+        col.addView(ui.sectionLabel("Auto-approve"))
+        col.addView(ui.spacer(8))
         col.addView(ui.cardView(autoApproveInner))
         col.addView(ui.spacer(12))
         col.addView(ui.mutedLabel(
@@ -1494,11 +1520,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(ui.card)
-            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
         }
-        bar.addView(ui.button("‹") { show(Screen.Dashboard) }, ui.lp(ui.wrap, end = 8))
+        bar.addView(ui.button("\u2039") { show(Screen.Dashboard) }, ui.lp(ui.wrap, end = 8))
         val snap = store.quota[acc.id]
-        val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  ▾"
+        val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) }, ui.lp(0, weight = 1f, end = 8))
         bar.addView(ui.button("↻") {
             // Make sure this account's route is the applied one
@@ -1524,7 +1550,7 @@ class MainActivity : Activity() {
         } ?: " \u00b7 direct (tanpa relay)"
         val hostLabel = ui.mutedLabel(
             (view.url?.let { Uri.parse(it).host } ?: "muse.ai") + routeText, 11f)
-        hostLabel.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(4))
+        hostLabel.setPadding(ui.dp(12), ui.dp(1), ui.dp(12), ui.dp(3))
         hostLabel.setBackgroundColor(ui.card)
         accountHostLabel = hostLabel
         accountHostAccountId = acc.id
@@ -1534,13 +1560,41 @@ class MainActivity : Activity() {
     }
 
     private fun quickSwitch(currentId: String) {
-        val names = store.accounts.map { acc ->
-            val q = store.quota[acc.id]?.planRemainingPercent?.let { " · $it% left" } ?: ""
-            (if (acc.id == currentId) "● " else "") + acc.name + q
-        }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Switch account")
-            .setItems(names) { _, which -> show(Screen.Account(store.accounts[which].id)) }
-            .setNegativeButton("Cancel", null).show()
+        val body = ui.column()
+        body.addView(ui.label("Ganti akun", 17f, ui.text, true))
+        body.addView(ui.spacer(12))
+        lateinit var dialog: AlertDialog
+        for (acc in store.accounts) {
+            val inner = ui.row()
+            inner.addView(ui.avatar(acc.name, acc.colorHex, 36))
+            val names = ui.column()
+            names.addView(ui.label(acc.name, 15f, ui.text, true))
+            val badgeRow = ui.row()
+            val proxy = acc.proxy
+            if (proxy != null) badgeRow.addView(ui.badge(proxy.badgeText, proxy.enabled))
+            else badgeRow.addView(ui.badge("Direct", false))
+            names.addView(badgeRow)
+            inner.addView(names, ui.lp(0, weight = 1f, start = 10))
+            val remaining = store.quota[acc.id]?.planRemainingPercent
+            if (remaining != null) {
+                inner.addView(ui.label("$remaining%", 16f, ui.quotaColor(remaining), true))
+            }
+            if (acc.id == currentId) {
+                inner.addView(ui.label(" \u2713", 16f, ui.accent, true))
+            }
+            body.addView(ui.compactCard(inner) {
+                dialog.dismiss()
+                if (acc.id != currentId) show(Screen.Account(acc.id))
+            })
+            body.addView(ui.spacer(8))
+        }
+        body.addView(ui.textButton("Batal") { dialog.dismiss() })
+        val scroll = android.widget.ScrollView(this)
+        val pad = ui.column(body)
+        pad.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(12))
+        scroll.addView(pad)
+        dialog = AlertDialog.Builder(this).setView(scroll).create()
+        dialog.show()
     }
 
     // ---- Add account ----
@@ -1622,7 +1676,7 @@ class MainActivity : Activity() {
             proxyTutorialReturn = Screen.AddAccount
             show(Screen.ProxyTutorial)
         }, ui.lp(ui.match))
-        col.addView(ui.spacer(20))
+        col.addView(ui.spacer(16))
         col.addView(ui.label("Sign in here", 16f, ui.text, true))
         col.addView(ui.spacer(6))
         col.addView(ui.mutedLabel("After creating the account, muse.ai opens in its own isolated view. Sign in once — your session is saved automatically."))
@@ -1702,25 +1756,25 @@ class MainActivity : Activity() {
 
     private fun manageScreen(): View {
         val col = ui.column()
-        col.addView(header("Manage accounts") { show(Screen.Dashboard) })
-        col.addView(ui.spacer(8))
-        col.addView(ui.mutedLabel("Rename, set a dedicated proxy, move accounts up or down, or tick several and delete them together. Deleting wipes that account's isolated profile on this phone; the Muse account itself is untouched."))
-        col.addView(ui.spacer(14))
+        col.addView(header("Kelola akun") { show(Screen.Dashboard) })
+        col.addView(ui.spacer(6))
+        col.addView(ui.mutedLabel("Ganti nama, atur proxy/relay, urutan, dan auto-approve per akun. Hapus akun hanya menghapus sesi di HP ini — akun Muse-nya tetap utuh.", 12f))
+        col.addView(ui.spacer(12))
         val top = ui.row()
-        top.addView(ui.button(if (manageSelected.size == store.accounts.size && store.accounts.isNotEmpty()) "Select none" else "Select all") {
+        top.addView(ui.button(if (manageSelected.size == store.accounts.size && store.accounts.isNotEmpty()) "Batal pilih" else "Pilih semua") {
             manageSelected = if (manageSelected.size == store.accounts.size) mutableSetOf()
             else store.accounts.map { it.id }.toMutableSet()
             show(Screen.Manage)
         }, ui.lp(0, weight = 1f, end = 8))
-        top.addView(ui.button("Delete selected (${manageSelected.size})", dangerBtn = true) {
-            if (manageSelected.isEmpty()) { toast("Tick at least one account first."); return@button }
+        top.addView(ui.button("Hapus terpilih (${manageSelected.size})", dangerBtn = true) {
+            if (manageSelected.isEmpty()) { toast("Centang minimal satu akun dulu."); return@button }
             val names = store.accounts.filter { it.id in manageSelected }.joinToString(", ") { it.name }
-            confirm("Delete ${manageSelected.size} account(s)?",
-                "$names\n\nTheir saved sessions on this phone are wiped. The Muse accounts and chats themselves stay. This cannot be undone.",
-                "Delete") { deleteAccounts(manageSelected.toSet()) }
+            confirm("Hapus ${manageSelected.size} akun?",
+                "$names\n\nSesi tersimpan di HP ini dihapus. Akun Muse dan chat-nya tetap ada. Tidak bisa dibatalkan.",
+                "Hapus") { deleteAccounts(manageSelected.toSet()) }
         }, ui.lp(0, weight = 1f))
         col.addView(top)
-        col.addView(ui.spacer(14))
+        col.addView(ui.spacer(12))
 
         store.accounts.forEachIndexed { index, acc ->
             val inner = ui.column()
@@ -1730,90 +1784,91 @@ class MainActivity : Activity() {
                 if (checked) manageSelected.add(acc.id) else manageSelected.remove(acc.id)
             }
             r.addView(box)
-            r.addView(ui.avatar(acc.name, acc.colorHex, 38))
+            r.addView(ui.avatar(acc.name, acc.colorHex, 36))
             val nameCol = ui.column()
-            nameCol.addView(ui.label("  ${acc.name}", 16f, ui.text, true))
-            acc.proxy?.let { proxy ->
-                nameCol.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap, start = 6, top = 3))
-            }
-            r.addView(nameCol, ui.lp(0, weight = 1f))
-            r.addView(ui.button("↑") { moveAccount(index, -1) }, ui.lp(ui.wrap, end = 6))
-            r.addView(ui.button("↓") { moveAccount(index, 1) }, ui.lp(ui.wrap))
+            nameCol.addView(ui.label(acc.name, 15f, ui.text, true))
+            val badgeRow = ui.row()
+            val proxy = acc.proxy
+            if (proxy != null) badgeRow.addView(ui.badge(proxy.badgeText, proxy.enabled))
+            else badgeRow.addView(ui.badge("Direct", false))
+            if (acc.autoApprove) badgeRow.addView(ui.badge("\uD83D\uDEE1 ${acc.autoApproveModeLabel}", true), ui.lp(ui.wrap, start = 6))
+            nameCol.addView(badgeRow)
+            r.addView(nameCol, ui.lp(0, weight = 1f, start = 10))
+            r.addView(ui.button("\u2191") { moveAccount(index, -1) }, ui.lp(ui.wrap, end = 6))
+            r.addView(ui.button("\u2193") { moveAccount(index, 1) }, ui.lp(ui.wrap))
             inner.addView(r)
-            inner.addView(ui.spacer(8))
-            if (acc.autoApprove) {
-                inner.addView(ui.spacer(8))
-                inner.addView(ui.label(
-                    "🛡 Auto-approve ${acc.autoApproveModeLabel}", 13f, ui.warn, true))
-            }
-            inner.addView(ui.spacer(8))
-            inner.addView(ui.button(
-                if (acc.autoApprove) "Auto-approve ${acc.autoApproveModeLabel} — change…"
-                else "Turn on auto-approve…"
-            ) { toggleAutoApprove(acc) }, ui.lp(ui.match))
-            inner.addView(ui.spacer(8))
-            val r2 = ui.row()
-            r2.addView(ui.button("Rename") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 8))
-            r2.addView(ui.button("Proxy") { show(Screen.Proxy(acc.id)) }, ui.lp(0, weight = 1f, end = 8))
-            r2.addView(ui.button("Delete", dangerBtn = true) {
-                confirm("Delete ${acc.name}?",
-                    "Its saved session on this phone is wiped. The Muse account itself stays.",
-                    "Delete") { deleteAccounts(setOf(acc.id)) }
+            inner.addView(ui.spacer(10))
+            val acts = ui.row()
+            acts.addView(ui.button("Proxy") { show(Screen.Proxy(acc.id)) }, ui.lp(0, weight = 1f, end = 6))
+            acts.addView(ui.button(
+                if (acc.autoApprove) "Auto-approve: ${acc.autoApproveModeLabel}" else "Auto-approve: Off",
+                primary = acc.autoApprove
+            ) { toggleAutoApprove(acc) }, ui.lp(0, weight = 1.4f, end = 6))
+            acts.addView(ui.button("Nama") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 6))
+            acts.addView(ui.button("Hapus", dangerBtn = true) {
+                confirm("Hapus ${acc.name}?",
+                    "Sesi tersimpan di HP ini dihapus. Akun Muse-nya tetap ada.",
+                    "Hapus") { deleteAccounts(setOf(acc.id)) }
             }, ui.lp(0, weight = 1f))
-            inner.addView(r2)
-            col.addView(ui.cardView(inner))
-            col.addView(ui.spacer(10))
+            inner.addView(acts)
+            col.addView(ui.compactCard(inner))
+            col.addView(ui.spacer(8))
         }
-        if (store.accounts.isEmpty()) col.addView(ui.mutedLabel("No accounts yet."))
+        if (store.accounts.isEmpty()) col.addView(ui.mutedLabel("Belum ada akun."))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(24))
         return ui.scroll(page)
     }
 
     private fun toggleAutoApprove(acc: MuseAccount) {
-        val items = if (acc.autoApprove) {
-            arrayOf("Filtered — danger cards stay manual",
-                "Full — allow everything", "Turn off")
-        } else {
-            arrayOf("Filtered — danger cards stay manual",
-                "Full — allow everything")
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Auto-approve for ${acc.name}?")
-            .setMessage(
-                "Filtered: one-time tool “Allow” buttons for this account are clicked " +
-                "automatically, including publish/post/upload/schedule content. " +
-                "Payment/purchase, sending email or messages to people, cards whose main " +
-                "purpose is deleting, password/credential/security changes, “Always allow”, " +
-                "and anything ambiguous stay manual.\n\n" +
-                "Full: EVERY standard one-time “Allow”/“Approve” card is clicked " +
-                "automatically, whatever the task — including payment, deleting and " +
-                "password cards. Only “Always allow” (permanent permission) is never " +
-                "clicked. Full is dangerous: only choose it for an account where that is " +
-                "really what you want. Detection is text-based and cannot be perfect " +
-                "in either mode.")
-            .setItems(items) { _, which ->
-                when {
-                    acc.autoApprove && which == 2 -> {
-                        acc.autoApprove = false
-                        acc.autoApproveFull = false
-                        store.saveAccounts()
-                        webViews.applyAutoApprove(acc.id, false)
-                        toast("Auto-approve off for ${acc.name}. Approvals wait for you again.")
-                    }
-                    else -> {
-                        acc.autoApprove = true
-                        acc.autoApproveFull = which == 1
-                        store.saveAccounts()
-                        webViews.applyAutoApprove(acc.id, true, acc.autoApproveFull)
-                        toast("Auto-approve ${acc.autoApproveModeLabel} for ${acc.name}.")
-                    }
+        val body = ui.column()
+        body.addView(ui.label("Auto-approve untuk ${acc.name}?", 18f, ui.text, true))
+        body.addView(ui.spacer(8))
+        body.addView(ui.mutedLabel(
+            "Filtered: tombol \u201CAllow\u201D sekali-pakai diklik otomatis, termasuk publish/post/upload/jadwal. " +
+            "Pembayaran, kirim email/pesan ke orang, kartu hapus, password/keamanan, \u201CAlways allow\u201D, " +
+            "dan yang ambigu tetap manual.\n\n" +
+            "Full: SEMUA kartu Allow/Approve standar diklik otomatis, apa pun tugasnya — termasuk pembayaran, " +
+            "hapus, dan password. Hanya \u201CAlways allow\u201D yang tidak pernah diklik. Full berbahaya; " +
+            "pilih hanya kalau memang itu yang diinginkan. Deteksinya berbasis teks dan tidak bisa sempurna.", 13f))
+        body.addView(ui.spacer(14))
+        lateinit var dialog: AlertDialog
+        fun apply(mode: Int) {
+            when (mode) {
+                2 -> {
+                    acc.autoApprove = false
+                    acc.autoApproveFull = false
+                    store.saveAccounts()
+                    webViews.applyAutoApprove(acc.id, false)
+                    toast("Auto-approve mati untuk ${acc.name}.")
                 }
-                refreshAutoApproveWatch()
-                show(Screen.Manage)
+                else -> {
+                    acc.autoApprove = true
+                    acc.autoApproveFull = mode == 1
+                    store.saveAccounts()
+                    webViews.applyAutoApprove(acc.id, true, acc.autoApproveFull)
+                    toast("Auto-approve ${acc.autoApproveModeLabel} untuk ${acc.name}.")
+                }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            refreshAutoApproveWatch()
+            dialog.dismiss()
+            show(Screen.Manage)
+        }
+        body.addView(ui.button("Filtered — kartu bahaya tetap manual", primary = true) { apply(0) }, ui.lp(ui.match))
+        body.addView(ui.spacer(8))
+        body.addView(ui.button("Full — izinkan semua") { apply(1) }, ui.lp(ui.match))
+        if (acc.autoApprove) {
+            body.addView(ui.spacer(8))
+            body.addView(ui.button("Matikan auto-approve", dangerBtn = true) { apply(2) }, ui.lp(ui.match))
+        }
+        body.addView(ui.spacer(8))
+        body.addView(ui.textButton("Batal") { dialog.dismiss() })
+        val scroll = android.widget.ScrollView(this)
+        val pad = ui.column(body)
+        pad.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(14))
+        scroll.addView(pad)
+        dialog = AlertDialog.Builder(this).setView(scroll).create()
+        dialog.show()
     }
 
     private fun moveAccount(index: Int, delta: Int) {
@@ -2256,7 +2311,7 @@ class MainActivity : Activity() {
     private fun tutorialScreen(): View {
         val col = ui.column()
         fun section(title: String) {
-            col.addView(ui.spacer(20)); col.addView(ui.label(title, 17f, ui.text, true)); col.addView(ui.spacer(8))
+            col.addView(ui.spacer(16)); col.addView(ui.label(title, 17f, ui.text, true)); col.addView(ui.spacer(8))
         }
         fun step(n: Int, s: String) { col.addView(ui.label("$n.  $s", 14f)); col.addView(ui.spacer(8)) }
         fun bullet(s: String) { col.addView(ui.label("•  $s", 14f)); col.addView(ui.spacer(6)) }
@@ -2320,7 +2375,7 @@ class MainActivity : Activity() {
     private fun proxyTutorialScreen(): View {
         val col = ui.column()
         fun section(title: String) {
-            col.addView(ui.spacer(20)); col.addView(ui.label(title, 17f, ui.text, true)); col.addView(ui.spacer(8))
+            col.addView(ui.spacer(16)); col.addView(ui.label(title, 17f, ui.text, true)); col.addView(ui.spacer(8))
         }
         fun step(n: Int, s: String) { col.addView(ui.label("$n.  $s", 14f)); col.addView(ui.spacer(8)) }
         fun bullet(s: String) { col.addView(ui.label("\u2022  $s", 14f)); col.addView(ui.spacer(6)) }
@@ -2396,7 +2451,7 @@ class MainActivity : Activity() {
         titleCol.addView(ui.title("Grup", 26f))
         titleCol.addView(ui.mutedLabel("${store.groups.size} grup", 13f))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
+        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
         titleRow.addView(ui.button("+", primary = true) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
@@ -2439,7 +2494,7 @@ class MainActivity : Activity() {
             val running = engine.runningGroupId == group.id
             inner.addView(ui.mutedLabel(
                 "${group.messages.size} pesan" + if (running) " · ronde berjalan…" else "", 12f))
-            col.addView(ui.cardView(inner) { show(Screen.Thread(group.id)) })
+            col.addView(ui.compactCard(inner) { show(Screen.Thread(group.id)) })
             col.addView(ui.spacer(12))
         }
         val page = ui.column(col)
@@ -2457,7 +2512,7 @@ class MainActivity : Activity() {
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(ui.card); setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+            setBackgroundColor(ui.card); setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
         }
         bar.addView(ui.button("‹") { show(Screen.Groups) }, ui.lp(ui.wrap, end = 8))
         val titles = ui.column()
@@ -2465,7 +2520,7 @@ class MainActivity : Activity() {
         titles.addView(ui.mutedLabel(
             "${group.workflowMode.label} · ${group.members.count { store.account(it.accountId) != null }} members · max ${GroupEngine.MAX_CONCURRENT} at once", 11f))
         bar.addView(titles, ui.lp(0, weight = 1f))
-        bar.addView(ui.button("Settings") { show(Screen.GroupSettings(groupId)) }, ui.lp(ui.wrap))
+        bar.addView(ui.button("\u2699") { show(Screen.GroupSettings(groupId)) }, ui.lp(ui.wrap))
         col.addView(bar)
 
         val messages = ui.column()
@@ -2484,7 +2539,8 @@ class MainActivity : Activity() {
         }
         col.addView(chipScroll)
 
-        val composer = ui.input("Message…  @all, @name, or @Muse", multiline = true, minLines = 2)
+        val composer = ui.input("Pesan…  @all, @nama, atau @Muse", multiline = true, minLines = 2)
+        composer.background = ui.rounded(ui.card, 20, ui.line)
         threadComposer = composer
         val inputRow = ui.row()
         inputRow.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(4))
@@ -2507,7 +2563,7 @@ class MainActivity : Activity() {
         messages.removeAllViews()
         if (group.messages.isEmpty()) {
             messages.addView(ui.mutedLabel(
-                "No rounds yet. Write a prompt below. No mention sends to everyone; @name picks members, @Muse picks the account with the healthiest quota."))
+                "Belum ada ronde. Tulis prompt di bawah — tanpa mention terkirim ke semua; @nama memilih anggota, @Muse memilih akun dengan kuota tersehat."))
         }
         for (m in group.messages) {
             messages.addView(messageView(groupId, m))

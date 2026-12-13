@@ -121,12 +121,31 @@ class Ui(val activity: Activity) {
     fun cardView(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card, 20, line)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(card, 18, line)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             elevation = dp(1).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
         }
+
+    /** Tighter card for dense lists (account cards, manage rows). */
+    fun compactCard(content: View, onClick: (() -> Unit)? = null): LinearLayout =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(card, 16, line)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            elevation = dp(1).toFloat()
+            addView(content)
+            if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
+        }
+
+    /** Small caps section heading. */
+    fun sectionLabel(s: String): TextView = TextView(activity).apply {
+        text = s.uppercase(); textSize = 11f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setTextColor(muted)
+        letterSpacing = 0.08f
+    }
 
     fun button(s: String, primary: Boolean = false, dangerBtn: Boolean = false, onClick: () -> Unit): Button =
         Button(activity).apply {
@@ -138,7 +157,7 @@ class Ui(val activity: Activity) {
                 else -> { background = rounded(card, 12, line); setTextColor(this@Ui.text) }
             }
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            minHeight = dp(42); minimumHeight = dp(42)
+            minHeight = dp(40); minimumHeight = dp(40)
             setOnClickListener { onClick() }
         }
 
