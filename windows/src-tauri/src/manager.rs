@@ -2160,12 +2160,13 @@ impl AppManager {
         let en = arg1.as_bool().unwrap_or(true);
         {
           let mut st = self.inner.lock().await;
-          let pl = st.store.plugins.iter_mut().find(|p| p.id == pid).ok_or("插件不存在")?;
-          pl.enabled = en;
-          // Auto-approve is per-account opt-in; this toggle enables nothing.
+          {
+            let pl = st.store.plugins.iter_mut().find(|p| p.id == pid).ok_or("插件不存在")?;
+            // Auto-approve is per-account opt-in; this toggle enables nothing.
+            pl.enabled = if pid == "builtin-auto-approve" { false } else { en };
+          }
           if pid == "builtin-auto-approve" {
             st.store.settings.auto_approve = false;
-            pl.enabled = false;
           }
           for sk in &mut st.store.skills {
             if sk.plugin_id.as_deref() == Some(pid) {

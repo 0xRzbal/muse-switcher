@@ -135,7 +135,6 @@ struct ContentView: View {
 
     // MARK: - Destination
 
-    @ViewBuilder
     /// Keep-awake for auto-approve: iOS suspends background apps, so
     /// the honest mobile mode is "app in front, screen stays on".
     /// The idle timer is restored the moment the toggle goes off or
@@ -144,6 +143,7 @@ struct ContentView: View {
         UIApplication.shared.isIdleTimerDisabled = keepAwake && scenePhase == .active
     }
 
+    @ViewBuilder
     private func accountDestination(id: UUID) -> some View {
         if let account = store.account(id: id),
            currentAccountID == id,
