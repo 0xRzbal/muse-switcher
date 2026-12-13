@@ -238,7 +238,7 @@ class Ui(val activity: Activity) {
 
     /** Quota bar: remaining percent, filled with what is LEFT, colored
      *  like iOS (green > 30, orange > 10, red below). */
-    fun quotaBar(remainingPercent: Int): View = object : View(activity) {
+    fun quotaBar(remainingPercent: Int, heightDp: Int = 8): View = object : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: Canvas) {
             val r = height / 2f
@@ -250,7 +250,7 @@ class Ui(val activity: Activity) {
             val w = maxOf(height.toFloat(), width * pct / 100f)
             canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
         }
-    }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(8)) }
+    }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(heightDp)) }
 
     /**
      * The iOS hero gradient (indigo -> blue, diagonal) with the two

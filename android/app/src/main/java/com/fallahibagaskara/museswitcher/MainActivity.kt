@@ -803,10 +803,31 @@ class MainActivity : Activity() {
                         else "Buka akun untuk memuat kuota" +
                             (acc.lastOpenedAt?.let { " · terakhir dibuka " + ui.relativeTime(it) } ?: ""), 12f))
                 } else {
-                    remaining?.let { inner.addView(ui.quotaBar(it)) }
+                    // Two bars: Free plan + Extra, both readable at a glance.
+                    remaining?.let { pct ->
+                        val lr = ui.row()
+                        lr.addView(ui.mutedLabel(snap.planLabel ?: "Free plan", 11f), ui.lp(0, weight = 1f))
+                        lr.addView(ui.label("$pct%", 11f, ui.quotaColor(pct), true))
+                        inner.addView(lr)
+                        inner.addView(ui.spacer(3))
+                        inner.addView(ui.quotaBar(pct, 7))
+                    }
+                    snap.extraRemainingPercent?.let { pct ->
+                        inner.addView(ui.spacer(7))
+                        val tokens = snap.extraValue?.let {
+                            Regex("\\(([^)]+)\\)").find(it)?.groupValues?.get(1)
+                        }
+                        val lr = ui.row()
+                        lr.addView(ui.mutedLabel(
+                            (snap.extraLabel ?: "Extra") + (tokens?.let { " · $it" } ?: ""), 11f),
+                            ui.lp(0, weight = 1f))
+                        lr.addView(ui.label("$pct%", 11f, ui.quotaColor(pct), true))
+                        inner.addView(lr)
+                        inner.addView(ui.spacer(3))
+                        inner.addView(ui.quotaBar(pct, 5))
+                    }
                     inner.addView(ui.spacer(6))
                     val caption = listOfNotNull(
-                        snap.extraRemainingPercent?.let { "Extra $it%" },
                         snap.planSubtext?.takeIf { it.isNotBlank() },
                         "dicek " + ui.relativeTime(snap.checkedAt)
                     ).joinToString(" · ")
