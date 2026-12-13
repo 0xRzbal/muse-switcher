@@ -250,6 +250,27 @@ class WebViewManager(
             val dot = last.lastIndexOf('.')
             return if (dot > 0) last.substring(dot + 1).lowercase(Locale.ROOT) else ""
         }
+        /**
+         * Reconcile a guessed file name with its MIME type: fill the
+         * MIME from the extension when missing/generic, and append the
+         * extension the MIME implies when the name has none (or only
+         * the placeholder .bin), so media lands in the gallery with a
+         * name Android recognises.
+         */
+        fun normalizedNameMime(name: String, mimeType: String?): Pair<String, String?> {
+            var mime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+            if (mime.isNullOrEmpty() || mime == "application/octet-stream") {
+                mime = MIME_FOR_EXTENSION[extensionOf(name)] ?: mime
+            }
+            var fileName = name
+            val ext = extensionOf(fileName)
+            val implied = MIME_FOR_EXTENSION.entries
+                .firstOrNull { it.value == mime }?.key
+            if (implied != null && (ext.isEmpty() || ext == "bin")) {
+                fileName = fileName.removeSuffix(".bin") + "." + implied
+            }
+            return fileName to mime
+        }
         fun isMediaUrl(url: Uri): Boolean {
             val ext = extensionOf(url.path)
             return ext in IMAGE_EXTENSIONS || ext in VIDEO_EXTENSIONS
