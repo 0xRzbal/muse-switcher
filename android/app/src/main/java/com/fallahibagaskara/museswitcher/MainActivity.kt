@@ -726,6 +726,7 @@ class MainActivity : Activity() {
         titleCol.addView(ui.mutedLabel(
             if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login", 13f))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
+        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
         titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
         titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.dp(46)))
         col.addView(titleRow)
@@ -753,11 +754,7 @@ class MainActivity : Activity() {
             empty.addView(ui.textButton("Import backup") { pickImportFile() })
             col.addView(ui.cardView(empty))
         } else {
-            val accHead = ui.row()
-            accHead.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
-            accHead.addView(ui.textButton("Kelola") { manageSelected.clear(); show(Screen.Manage) })
-            col.addView(accHead)
-            col.addView(ui.spacer(4))
+
 
             // Compact vertical account cards.
             for (acc in store.accounts) {
@@ -2465,6 +2462,7 @@ class MainActivity : Activity() {
         titleCol.addView(ui.title("Grup", 26f))
         titleCol.addView(ui.mutedLabel("${store.groups.size} grup", 13f))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
+        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
         titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
         titleRow.addView(ui.button("+", primary = true) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
