@@ -82,6 +82,20 @@ class Scripts(private val context: Context) {
     private val pollTemplate: String = asset("group-poll.js")
     val adapterJson: String = asset("adapter.json").trim()
 
+    private val standbyTemplate: String = asset("rzbal-standby.js")
+
+    /**
+     * rzbal fork: standby browser profile matching the account's relay
+     * exit (username "us" -> New York, anything else -> Paris) plus the
+     * per-message "..." hider.
+     */
+    fun standby(viaUs: Boolean): String = standbyTemplate
+        .replace("__RZ_TZ__", if (viaUs) "America/New_York" else "Europe/Paris")
+        .replace("__RZ_LAT__", if (viaUs) "40.7128" else "48.8566")
+        .replace("__RZ_LNG__", if (viaUs) "-74.0060" else "2.3522")
+        .replace("__RZ_LANGS__",
+            if (viaUs) "[\"en-US\",\"en\"]" else "[\"en-US\",\"en\",\"fr-FR\",\"fr\"]")
+
     fun groupSend(jobId: String, promptText: String): String = sendTemplate
         .replace("__MUSE_ADAPTER_JSON__", adapterJson)
         .replace("__MUSE_JOB_JSON__", JSONObject.quote(jobId))

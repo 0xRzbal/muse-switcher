@@ -67,14 +67,15 @@ object UpdateCheck {
     const val TAG = "MuseSwitcherUpdate"
     const val APK_MIME = "application/vnd.android.package-archive"
 
+    // rzbal fork: updates come from our own fork releases only.
     private const val API_URL =
-        "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest"
+        "https://api.github.com/repos/0xRzbal/muse-switcher/releases/latest"
     private const val RELEASES_URL =
-        "https://github.com/fallahibagaskara/muse-switcher/releases/latest"
+        "https://github.com/0xRzbal/muse-switcher/releases/latest"
     private const val RELEASE_URL_PREFIX =
-        "https://github.com/fallahibagaskara/muse-switcher/releases/"
+        "https://github.com/0xRzbal/muse-switcher/releases/"
     private const val APK_URL_PREFIX =
-        "https://github.com/fallahibagaskara/muse-switcher/releases/download/"
+        "https://github.com/0xRzbal/muse-switcher/releases/download/"
 
     private const val PREFS = "update_check"
     private const val KEY_LAST_CHECK = "last_check_ms"

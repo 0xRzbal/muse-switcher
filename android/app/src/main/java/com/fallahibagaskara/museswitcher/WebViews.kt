@@ -356,6 +356,58 @@ class WebViewManager(
     private val loadedProxyKey = mutableMapOf<String, String>()
     private val proxyAuthAttempts = mutableMapOf<String, Int>()
 
+    // rzbal fork: standby script handlers + staged error-page recovery.
+    private val standbyHandlers =
+        mutableMapOf<String, androidx.webkit.ScriptHandler>()
+    private val standbyOff = mutableSetOf<String>()
+    private val errorPageHits = mutableMapOf<String, Int>()
+
+    /**
+     * Muse's "Something went wrong" page can loop forever on a poisoned
+     * cache/service worker. Stage 1 (2 hits): deep-clean this profile's
+     * muse.ai storage (cookies survive) and reload. Stage 2 (4 hits):
+     * also remove the standby injection, in case it is the trigger.
+     */
+    private fun checkErrorPage(accountId: String, view: WebView) {
+        val host = view.url?.let { Uri.parse(it).host } ?: return
+        if (host != "muse.ai" && !host.endsWith(".muse.ai")) return
+        view.evaluateJavascript(
+            "(() => { try { return (document.body && " +
+                "document.body.innerText.includes('Something went wrong')) " +
+                "? 'error' : 'ok'; } catch (_) { return 'ok'; } })();"
+        ) { raw ->
+            if (webViews[accountId] !== view) return@evaluateJavascript
+            if (JsResult.asString(raw) != "error") {
+                errorPageHits.remove(accountId)
+                return@evaluateJavascript
+            }
+            val hits = (errorPageHits[accountId] ?: 0) + 1
+            errorPageHits[accountId] = hits
+            Log.d(NAV_TAG, "decision=error-page hits=$hits")
+            when {
+                hits == 2 -> {
+                    view.clearCache(true)
+                    profile(accountId).webStorage.deleteOrigin("https://muse.ai")
+                    profile(accountId).webStorage.deleteOrigin("https://www.muse.ai")
+                    view.evaluateJavascript(
+                        "(() => { try { if (navigator.serviceWorker) " +
+                            "navigator.serviceWorker.getRegistrations()" +
+                            ".then(rs => rs.forEach(r => r.unregister())); " +
+                            "if (window.caches) caches.keys()" +
+                            ".then(ks => ks.forEach(k => caches.delete(k))); " +
+                            "} catch (_) {} })();", null)
+                    view.postDelayed({ if (webViews[accountId] === view) view.reload() }, 800)
+                }
+                hits >= 4 -> {
+                    standbyOff.add(accountId)
+                    standbyHandlers.remove(accountId)?.remove()
+                    errorPageHits.remove(accountId)
+                    view.postDelayed({ if (webViews[accountId] === view) view.reload() }, 800)
+                }
+            }
+        }
+    }
+
     fun proxySupported(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
 
@@ -710,6 +762,15 @@ class WebViewManager(
             WebViewCompat.addDocumentStartJavaScript(
                 view, BLOB_CAPTURE_SCRIPT, setOf("*")
             )
+            // rzbal fork: standby profile for the account's relay exit.
+            // The handler is kept so error recovery stage 2 can remove it.
+            if (!isPopup) {
+                val viaUs = store.account(accountId)?.proxy?.username == "us"
+                standbyHandlers[accountId] = WebViewCompat.addDocumentStartJavaScript(
+                    view, scripts.standby(viaUs),
+                    setOf("https://muse.ai", "https://*.muse.ai")
+                )
+            }
         }
         view.webViewClient = Client(accountId)
         view.webChromeClient = Chrome(accountId)
@@ -1732,7 +1793,12 @@ class WebViewManager(
                 view.evaluateJavascript(
                     scripts.autoApprove(aa?.autoApprove ?: false,
                         aa?.autoApproveFull ?: false), null)
+                if (accountId !in standbyOff) {
+                    view.evaluateJavascript(
+                        scripts.standby(aa?.proxy?.username == "us"), null)
+                }
             }
+            checkErrorPage(accountId, view)
             // Re-apply the stored opt-in (document-start may carry a value
             // baked in before a toggle) and collect queued clicks.
             val aaNow = store.account(accountId)
