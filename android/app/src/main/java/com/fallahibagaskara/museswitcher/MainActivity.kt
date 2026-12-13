@@ -27,6 +27,10 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.Button
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -125,6 +129,7 @@ class MainActivity : Activity() {
     private var updateChecking = false
     private var updateCheckMessage: String? = null
     private var manualUpdateOverride: String? = null
+    private var accountSearchQuery: String = ""
     private var updateCheckButton: Button? = null
     private var updateCheckStatus: TextView? = null
     private var updateReceiver: BroadcastReceiver? = null
@@ -643,6 +648,50 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(16))
         }
 
+        // Cards carousel: the non-account cards (Updates, Auto-approve,
+        // Group Chats, Backup) in one horizontally swipeable row, so
+        // the dashboard stays short however many accounts there are.
+        // Each card is narrower than the screen, so the next card
+        // peeks in at the edge as a swipe hint; the row is as tall as
+        // its tallest card. Sections are populated into these columns
+        // below, in code order, but displayed in carousel order.
+        val screenDp = resources.displayMetrics.widthPixels /
+            resources.displayMetrics.density
+        val carouselCardWidth = ui.dp(minOf(340f, screenDp - 72f).toInt())
+        fun carouselColumn(): LinearLayout = ui.column().apply {
+            layoutParams = LinearLayout.LayoutParams(
+                carouselCardWidth, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = ui.dp(12) }
+        }
+        val updatesCol = carouselColumn()
+        val autoApproveCol = carouselColumn()
+        val groupChatsCol = carouselColumn()
+        val backupCol = carouselColumn()
+        val carouselRow = ui.row()
+        carouselRow.gravity = Gravity.TOP
+        carouselRow.addView(updatesCol)
+        carouselRow.addView(autoApproveCol)
+        carouselRow.addView(groupChatsCol)
+        carouselRow.addView(backupCol)
+        val cardsCarousel = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            addView(carouselRow)
+        }
+
+        // ---- Group Chats card (iOS DashboardView.groupChatsCard) ----
+        groupChatsCol.addView(ui.label("Group Chats", 17f, ui.text, true))
+        groupChatsCol.addView(ui.spacer(12))
+        val gcInner = ui.row()
+        gcInner.addView(ui.gradientTile("👥", 52, 22f))
+        val gcCol = ui.column()
+        gcCol.addView(ui.label("Group Chats", 17f, ui.text, true))
+        gcCol.addView(ui.spacer(2))
+        gcCol.addView(ui.mutedLabel("Your groups, with @mentions, roles, review and A2A relay.", 15f))
+        gcInner.addView(gcCol, ui.lp(0, weight = 1f, start = 14))
+        gcInner.addView(ui.label("›", 22f, ui.muted))
+        groupChatsCol.addView(ui.cardView(gcInner) { show(Screen.Groups) })
+
         if (store.accounts.isEmpty()) {
             // iOS emptyState.
             val empty = ui.column()
@@ -661,6 +710,8 @@ class MainActivity : Activity() {
             empty.addView(ui.spacer(8))
             empty.addView(ui.textButton("Import a backup instead") { pickImportFile() })
             col.addView(ui.cardView(empty))
+            col.addView(ui.spacer(24))
+            col.addView(cardsCarousel)
             col.addView(ui.spacer(24))
         } else {
             // ---- Summary card (iOS DashboardView.summaryCard) ----
@@ -708,22 +759,14 @@ class MainActivity : Activity() {
             col.addView(ui.heroCard(heroInner))
             col.addView(ui.spacer(24))
 
-            // ---- Group Chats card (iOS DashboardView.groupChatsCard) ----
-            val gcInner = ui.row()
-            gcInner.addView(ui.gradientTile("👥", 52, 22f))
-            val gcCol = ui.column()
-            gcCol.addView(ui.label("Group Chats", 17f, ui.text, true))
-            gcCol.addView(ui.spacer(2))
-            gcCol.addView(ui.mutedLabel("Your groups, with @mentions, roles, review and A2A relay.", 15f))
-            gcInner.addView(gcCol, ui.lp(0, weight = 1f, start = 14))
-            gcInner.addView(ui.label("›", 22f, ui.muted))
-            col.addView(ui.cardView(gcInner) { show(Screen.Groups) })
+            col.addView(cardsCarousel)
             col.addView(ui.spacer(24))
 
             // ---- Accounts header (iOS DashboardView.accountsSection) ----
             val accHead = ui.row()
             accHead.addView(ui.label("Accounts", 17f, ui.text, true))
-            accHead.addView(ui.countPill("$n"), ui.lp(ui.wrap, start = 8))
+            val accountsCountPill = ui.countPill("$n")
+            accHead.addView(accountsCountPill, ui.lp(ui.wrap, start = 8))
             // Height must be an explicit 0, never WRAP_CONTENT: spacer() is a
             // plain View, and a plain View measured AT_MOST takes the whole
             // spec size (View.getDefaultSize), so lp(0, weight = 1f) — whose
@@ -736,6 +779,63 @@ class MainActivity : Activity() {
             accHead.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
             accHead.addView(ui.textButton("Manage") { manageSelected.clear(); show(Screen.Manage) })
             col.addView(accHead)
+            col.addView(ui.spacer(12))
+
+            // Search: filters the account cards below by name or
+            // email, case-insensitive, in place (no dashboard
+            // rebuild, so focus and keyboard stay put). Display
+            // only: account data and order are untouched.
+            val accountCardViews = mutableListOf<Triple<View, View, String>>()
+            val noSearchResults = ui.mutedLabel("", 14f)
+            noSearchResults.visibility = View.GONE
+            fun applyAccountSearch() {
+                val query = accountSearchQuery.trim().lowercase()
+                var shown = 0
+                for ((card, spacer, haystack) in accountCardViews) {
+                    val match = query.isEmpty() || haystack.contains(query)
+                    card.visibility = if (match) View.VISIBLE else View.GONE
+                    spacer.visibility = if (match) View.VISIBLE else View.GONE
+                    if (match) shown++
+                }
+                accountsCountPill.text =
+                    if (shown == n) "$n" else "$shown of $n"
+                if (shown == 0 && query.isNotEmpty()) {
+                    noSearchResults.text =
+                        "No accounts match \"${accountSearchQuery.trim()}\". " +
+                            "Try a different name or email, or clear the search " +
+                            "to see all $n accounts."
+                    noSearchResults.visibility = View.VISIBLE
+                } else {
+                    noSearchResults.visibility = View.GONE
+                }
+            }
+            val searchRow = ui.row()
+            val searchInput = ui.input("Search accounts by name or email", accountSearchQuery)
+            searchInput.imeOptions = EditorInfo.IME_ACTION_SEARCH
+            searchInput.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+                        as InputMethodManager
+                    imm.hideSoftInputFromWindow(searchInput.windowToken, 0)
+                    searchInput.clearFocus()
+                    true
+                } else false
+            }
+            searchInput.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    accountSearchQuery = s?.toString() ?: ""
+                    applyAccountSearch()
+                }
+            })
+            searchRow.addView(searchInput, ui.lp(0, weight = 1f))
+            searchRow.addView(ui.button("✕") {
+                searchInput.setText("")
+            }, ui.lp(ui.wrap, start = 8))
+            col.addView(searchRow)
+            col.addView(ui.spacer(12))
+            col.addView(noSearchResults)
             col.addView(ui.spacer(12))
 
             for (acc in store.accounts) {
@@ -766,15 +866,23 @@ class MainActivity : Activity() {
                 }
                 inner.addView(ui.spacer(14))
                 inner.addView(quotaRows(acc))
-                col.addView(ui.cardView(inner) { show(Screen.Account(acc.id)) })
-                col.addView(ui.spacer(12))
+                val accountCard = ui.cardView(inner) { show(Screen.Account(acc.id)) }
+                val accountSpacer = ui.spacer(12)
+                col.addView(accountCard)
+                col.addView(accountSpacer)
+                accountCardViews.add(Triple(
+                    accountCard, accountSpacer,
+                    (acc.name + " " + (acc.email ?: "")).lowercase()))
             }
+            applyAccountSearch()
         }
 
+        // ---- Updates (manual check; the banner itself is at the top) ----
+        addUpdatesSection(updatesCol)
+
         // ---- Auto-approve audit ----
-        col.addView(ui.spacer(12))
-        col.addView(ui.label("Auto-approve", 17f, ui.text, true))
-        col.addView(ui.spacer(12))
+        autoApproveCol.addView(ui.label("Auto-approve", 17f, ui.text, true))
+        autoApproveCol.addView(ui.spacer(12))
         val aaInner = ui.column()
         aaInner.addView(ui.mutedLabel(
             "Off by default, per account (Manage accounts): Filtered clicks one-time “Allow” " +
@@ -821,12 +929,11 @@ class MainActivity : Activity() {
                     13f, ui.text))
             }
         }
-        col.addView(ui.cardView(aaInner))
+        autoApproveCol.addView(ui.cardView(aaInner))
 
         // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
-        col.addView(ui.spacer(12))
-        col.addView(ui.label("Backup", 17f, ui.text, true))
-        col.addView(ui.spacer(12))
+        backupCol.addView(ui.label("Backup", 17f, ui.text, true))
+        backupCol.addView(ui.spacer(12))
         val bkInner = ui.row()
         bkInner.addView(ui.colorTile("⇪", "#007AFF", 36, 18f, 9))
         val bkCol = ui.column()
@@ -834,17 +941,11 @@ class MainActivity : Activity() {
         bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
         bkInner.addView(bkCol, ui.lp(0, weight = 1f, start = 12))
         bkInner.addView(ui.label("›", 22f, ui.muted))
-        col.addView(ui.cardView(bkInner) { backupMenu() })
-        col.addView(ui.spacer(8))
-        col.addView(ui.mutedLabel(
+        backupCol.addView(ui.cardView(bkInner) { backupMenu() })
+        backupCol.addView(ui.spacer(8))
+        backupCol.addView(ui.mutedLabel(
             "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
                 "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
-
-        // ---- Updates (manual check; the banner itself is at the top) ----
-        col.addView(ui.spacer(12))
-        col.addView(ui.label("Updates", 17f, ui.text, true))
-        col.addView(ui.spacer(12))
-        col.addView(updateCheckCard())
 
         col.addView(ui.spacer(12))
         col.addView(ui.mutedLabel(
@@ -904,6 +1005,13 @@ class MainActivity : Activity() {
             updateInfo = after
             if (after != before && screen == Screen.Dashboard) show(Screen.Dashboard)
         }
+    }
+
+    /** "Updates" heading + manual-check card, placed near the top. */
+    private fun addUpdatesSection(col: LinearLayout) {
+        col.addView(ui.label("Updates", 17f, ui.text, true))
+        col.addView(ui.spacer(12))
+        col.addView(updateCheckCard())
     }
 
     /**

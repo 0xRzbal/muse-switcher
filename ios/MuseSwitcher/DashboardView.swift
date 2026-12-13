@@ -27,6 +27,19 @@ struct DashboardView: View {
     @State private var pendingAutoApprove: MuseAccount?
     @State private var showAutoApproveConfirmation = false
     @AppStorage("keepAwakeForAutoApprove") private var keepAwake = false
+    @State private var accountSearch = ""
+
+    /// Accounts matching the dashboard search field (name or email,
+    /// case-insensitive). Display only: order and data are untouched,
+    /// and an empty query shows every account again.
+    private var filteredAccounts: [MuseAccount] {
+        let query = accountSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.accounts }
+        return store.accounts.filter { account in
+            account.name.localizedCaseInsensitiveContains(query)
+                || (account.email?.localizedCaseInsensitiveContains(query) ?? false)
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -38,18 +51,18 @@ struct DashboardView: View {
                     emptyState
                 } else {
                     summaryCard
-                    groupChatsCard
+                }
+                cardsCarousel
+                if !store.accounts.isEmpty {
                     accountsSection
                 }
-                backupSection
-                autoApproveSection
-                updatesSection
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Muse Switcher")
         .toolbar {
@@ -304,6 +317,44 @@ struct DashboardView: View {
         }
     }
 
+    // MARK: - Cards carousel
+
+    /// The non-account cards (Updates, Auto-approve, Group Chats,
+    /// Backup) in one horizontally swipeable row, so the dashboard
+    /// stays short however many accounts there are. Each card is
+    /// 86% of the scroll width, so the next card peeks in at the
+    /// edge as a hint that the row swipes sideways. The row is as
+    /// tall as its tallest card; card contents are unchanged.
+    private var cardsCarousel: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 12) {
+                updatesSection
+                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                        length * 0.86
+                    }
+                autoApproveSection
+                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                        length * 0.86
+                    }
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Group Chats")
+                        .font(.title3.weight(.bold))
+                    groupChatsCard
+                }
+                .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                    length * 0.86
+                }
+                backupSection
+                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                        length * 0.86
+                    }
+            }
+            .scrollTargetLayout()
+            .padding(.vertical, 2)
+        }
+        .scrollTargetBehavior(.viewAligned)
+    }
+
     // MARK: - Group chats
 
     private var groupChatsCard: some View {
@@ -349,7 +400,9 @@ struct DashboardView: View {
             HStack(spacing: 8) {
                 Text("Accounts")
                     .font(.title3.weight(.bold))
-                Text("\(store.accounts.count)")
+                Text(filteredAccounts.count == store.accounts.count
+                    ? "\(store.accounts.count)"
+                    : "\(filteredAccounts.count) of \(store.accounts.count)")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
@@ -363,8 +416,43 @@ struct DashboardView: View {
                 .accessibilityLabel("Manage accounts: reorder, rename or delete")
             }
 
-            ForEach(store.accounts) { account in
-                accountCard(account)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField("Search accounts by name or email", text: $accountSearch)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                if !accountSearch.isEmpty {
+                    Button {
+                        accountSearch = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .appCard()
+
+            if filteredAccounts.isEmpty {
+                VStack(spacing: 6) {
+                    Text("No accounts match \"\(accountSearch)\"")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Try a different name or email, or clear the search to see all \(store.accounts.count) accounts.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+            } else {
+                ForEach(filteredAccounts) { account in
+                    accountCard(account)
+                }
             }
         }
     }
