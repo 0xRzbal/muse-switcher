@@ -809,7 +809,7 @@ class MainActivity : Activity() {
                             (acc.lastOpenedAt?.let { " · terakhir dibuka " + ui.relativeTime(it) } ?: ""), 12f))
                 } else {
                     // Two bars: Free plan + Extra, both readable at a glance.
-                    remaining?.let { pct ->
+                    snap.planRemainingPercent?.let { pct ->
                         val lr = ui.row()
                         lr.addView(ui.mutedLabel(snap.planLabel ?: "Free plan", 11f), ui.lp(0, weight = 1f))
                         lr.addView(ui.label("$pct%", 11f, ui.quotaColor(pct), true))
