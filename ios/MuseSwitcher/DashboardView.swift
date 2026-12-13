@@ -46,18 +46,25 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 24) {
                 if let update = updateChecker.availableUpdate {
                     updateBanner(update)
+                        .padding(.horizontal, 16)
                 }
                 if store.accounts.isEmpty {
                     emptyState
+                        .padding(.horizontal, 16)
                 } else {
                     summaryCard
+                        .padding(.horizontal, 16)
                 }
+                // Updates is NOT swipeable: its own full-width row,
+                // always fully visible. Only the three cards below
+                // it swipe sideways.
+                updatesSection
+                    .padding(.horizontal, 16)
                 cardsCarousel
                 if !store.accounts.isEmpty {
                     accountsSection
                 }
             }
-            .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -319,40 +326,49 @@ struct DashboardView: View {
 
     // MARK: - Cards carousel
 
-    /// The non-account cards (Updates, Auto-approve, Group Chats,
-    /// Backup) in one horizontally swipeable row, so the dashboard
-    /// stays short however many accounts there are. Each card is
-    /// 86% of the scroll width, so the next card peeks in at the
-    /// edge as a hint that the row swipes sideways. The row is as
-    /// tall as its tallest card; card contents are unchanged.
+    /// Auto-approve, Group Chats and Backup in one horizontally
+    /// swipeable row. Each card is 86% of the scroll width, so the
+    /// next card peeks in at the screen edge as a hint that the row
+    /// swipes sideways; the scroll view itself is full-bleed (the
+    /// 16pt page inset is a scroll content margin, not padding
+    /// around the scroll view), so a peeking card is cut by the
+    /// screen edge, never mid-screen.
+    ///
+    /// Deliberately a plain HStack, NOT LazyHStack: a lazy stack
+    /// only measures the children it has realized, so the row height
+    /// was locked to the first (short) cards and the much taller
+    /// Auto-approve card was clipped vertically -- its keep-awake
+    /// toggle cut in half -- when swiped into view. With three
+    /// cards there is nothing to gain from laziness; HStack measures
+    /// every card up front, so the row is exactly as tall as the
+    /// tallest card and nothing is clipped. fixedSize(vertical:)
+    /// stops the outer vertical ScrollView from proposing a
+    /// compressed height to the row. Section titles live inside
+    /// their cards, so no title floats above the swipe row getting
+    /// cut at the edge.
     private var cardsCarousel: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 12) {
-                updatesSection
-                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                        length * 0.86
-                    }
+            HStack(alignment: .top, spacing: 12) {
                 autoApproveSection
                     .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
                         length * 0.86
                     }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Group Chats")
-                        .font(.title3.weight(.bold))
-                    groupChatsCard
-                }
-                .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                    length * 0.86
-                }
+                groupChatsCard
+                    .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                        length * 0.86
+                    }
                 backupSection
                     .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
                         length * 0.86
                     }
             }
             .scrollTargetLayout()
-            .padding(.vertical, 2)
+            // Room for the card shadow inside the scroll bounds.
+            .padding(.vertical, 8)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .scrollTargetBehavior(.viewAligned)
+        .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
     // MARK: - Group chats
@@ -384,7 +400,10 @@ struct DashboardView: View {
                     .accessibilityHidden(true)
             }
             .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // Stretch to the carousel row height (the tallest card)
+            // instead of leaving empty background under a short card;
+            // the icon/text stay vertically centred in the card.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .appCard()
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
@@ -415,6 +434,7 @@ struct DashboardView: View {
                 .font(.subheadline.weight(.semibold))
                 .accessibilityLabel("Manage accounts: reorder, rename or delete")
             }
+            .padding(.horizontal, 16)
 
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
@@ -437,6 +457,7 @@ struct DashboardView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .appCard()
+            .padding(.horizontal, 16)
 
             if filteredAccounts.isEmpty {
                 VStack(spacing: 6) {
@@ -449,12 +470,42 @@ struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
+                .padding(.horizontal, 16)
             } else {
-                ForEach(filteredAccounts) { account in
-                    accountCard(account)
-                }
+                accountsCarousel
             }
         }
+    }
+
+    /// The account cards swipe sideways, one full card plus the next
+    /// peeking in at the edge. Same construction as cardsCarousel and
+    /// for the same reason: a plain HStack measures every (filtered)
+    /// card up front, so the row height is the tallest account card
+    /// and no card is clipped vertically; a LazyHStack would lock
+    /// the height to the first cards realized and cut taller cards
+    /// (quota meters, proxy/auto-approve badges) off. Account cards
+    /// are light views with no web views, so rendering them all is
+    /// cheap at any realistic account count. Search stays above the
+    /// row and simply changes which cards are in it; tap-to-open and
+    /// the long-press context menu are unchanged, and reordering
+    /// still lives in Manage.
+    private var accountsCarousel: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(filteredAccounts) { account in
+                    accountCard(account)
+                        .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                            length * 0.86
+                        }
+                }
+            }
+            .scrollTargetLayout()
+            // Room for the card shadow inside the scroll bounds.
+            .padding(.vertical, 8)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
     private func accountCard(_ account: MuseAccount) -> some View {
@@ -509,7 +560,9 @@ struct DashboardView: View {
                 quotaSection(for: account)
             }
             .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // Equal height with the tallest card in the row; content
+            // stays pinned to the top of the card.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .appCard()
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
@@ -655,55 +708,53 @@ struct DashboardView: View {
     // MARK: - Auto-approve audit
 
     private var autoApproveSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Auto-approve")
                 .font(.title3.weight(.bold))
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Off by default, per account (long-press an account card): Filtered clicks one-time “Allow” buttons but keeps payment, sending email/messages to people, delete-purpose, password/security and “Always allow” cards manual — publish/post/upload/schedule content is allowed. Full clicks every standard one-time “Allow”/“Approve” card whatever the task, payment/delete/password included; only “Always allow” is never clicked. While the app is in front, up to 4 auto-approve accounts are watched in hidden pages (rotating every 60 seconds when more are on), so you do not need to open each chat. The setting is local to this iPhone and is not included in cookie backups.")
+            Text("Off by default, per account (long-press an account card): Filtered clicks one-time “Allow” buttons but keeps payment, sending email/messages to people, delete-purpose, password/security and “Always allow” cards manual — publish/post/upload/schedule content is allowed. Full clicks every standard one-time “Allow”/“Approve” card whatever the task, payment/delete/password included; only “Always allow” is never clicked. While the app is in front, up to 4 auto-approve accounts are watched in hidden pages (rotating every 60 seconds when more are on), so you do not need to open each chat. The setting is local to this iPhone and is not included in cookie backups.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Divider()
+            Toggle(isOn: $keepAwake) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Keep screen awake for auto-approve")
+                        .font(.subheadline.weight(.semibold))
+                    Text("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. You can leave the app on the dashboard — auto-approve accounts are watched in hidden pages. Uses more battery.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if keepAwake && !store.accounts.contains(where: { $0.autoApprove }) {
+                Text("No account has auto-approve on yet — long-press an account card to turn it on.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            if store.autoApproveLog.isEmpty {
+                Text("No auto-approvals logged yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Divider()
-                Toggle(isOn: $keepAwake) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Keep screen awake for auto-approve")
-                            .font(.subheadline.weight(.semibold))
-                        Text("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. You can leave the app on the dashboard — auto-approve accounts are watched in hidden pages. Uses more battery.")
+            } else {
+                ForEach(store.autoApproveLog.suffix(10).reversed()) { entry in
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .foregroundStyle(.orange)
+                        Text("\(entry.accountName) · “\(entry.label)”")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(entry.at, style: .time)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(entry.at, style: .date)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                if keepAwake && !store.accounts.contains(where: { $0.autoApprove }) {
-                    Text("No account has auto-approve on yet — long-press an account card to turn it on.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                if store.autoApproveLog.isEmpty {
-                    Text("No auto-approvals logged yet.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(store.autoApproveLog.suffix(10).reversed()) { entry in
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.shield.fill")
-                                .foregroundStyle(.orange)
-                            Text("\(entry.accountName) · “\(entry.label)”")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                            Spacer(minLength: 8)
-                            Text(entry.at, style: .time)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(entry.at, style: .date)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .appCard()
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .appCard()
     }
 
     // MARK: - Updates
@@ -786,7 +837,7 @@ struct DashboardView: View {
                     exportBackup()
                 }
                 Divider()
-                    .padding(.leading, 68)
+                    .padding(.leading, 48)
                 backupRow(
                     title: "Import backup",
                     subtitle: "Same format as the Mac app",
@@ -796,13 +847,16 @@ struct DashboardView: View {
                     showImporter = true
                 }
             }
-            .appCard()
 
             Label("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included.", systemImage: "lock.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
+
+            Spacer(minLength: 0)
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .appCard()
     }
 
     private func backupRow(title: String, subtitle: String, systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -826,7 +880,6 @@ struct DashboardView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .contentShape(Rectangle())
         }

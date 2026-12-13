@@ -458,5 +458,37 @@ check("update asset: off-repo .apk URL rejected",
                  "browser_download_url": "https://example.com/MuseSwitcher-1.7.7.apk"}],
                "1.7.7") is None)
 
+# ---------- dashboard swipe layout ----------
+# Updates: own full-width row, never in a swipe row. Auto-approve /
+# Group Chats / Backup: one swipe row, titles inside the cards, row
+# height = tallest card. Accounts: swipe row under the search bar,
+# filter toggles visibility in place (focus/keyboard untouched).
+check("dashboard: Updates full-width outside swipe rows",
+      "addUpdatesSection(col)" in main_kt
+      and "updatesCol" not in main_kt
+      and "carouselColumn" not in main_kt)
+check("dashboard: feature cards swipe, titles inside cards",
+      all(x in main_kt for x in (
+          "carouselCard(autoApproveInner)",
+          "carouselCard(groupChatsInner)",
+          "carouselCard(backupInner)",
+          'aaInner.addView(ui.label("Auto-approve"',
+          'groupChatsInner.addView(ui.label("Group Chats"',
+          'bkInner.addView(ui.label("Backup"')))
+check("dashboard: account cards swipe under search, in-place filter",
+      all(x in main_kt for x in (
+          "val accountsCarousel = HorizontalScrollView(this)",
+          "accountsRow.addView(accountCard)",
+          "col.addView(accountsCarousel)",
+          "card.visibility = if (match) View.VISIBLE else View.GONE",
+          "accountsCarousel.scrollTo(0, 0)",
+          "No accounts match")))
+check("dashboard: tap opens account, long-press opens Manage",
+      "ui.cardView(inner) { show(Screen.Account(acc.id)) }" in main_kt
+      and main_kt.count("setOnLongClickListener") >= 2)
+check("dashboard: card width from window width, rebuilt on change",
+      "resources.configuration.screenWidthDp" in main_kt
+      and "override fun onConfigurationChanged" in main_kt)
+
 print(f"\n{len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

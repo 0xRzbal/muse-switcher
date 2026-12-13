@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.net.Uri
 import android.Manifest
 import android.content.pm.PackageManager
@@ -130,6 +131,10 @@ class MainActivity : Activity() {
     private var updateCheckMessage: String? = null
     private var manualUpdateOverride: String? = null
     private var accountSearchQuery: String = ""
+    // Window width the dashboard cards were sized for; rotation /
+    // split-screen does not recreate the activity (configChanges),
+    // so a width change rebuilds the dashboard (see below).
+    private var dashboardWidthDp: Int = 0
     private var updateCheckButton: Button? = null
     private var updateCheckStatus: TextView? = null
     private var updateReceiver: BroadcastReceiver? = null
@@ -283,6 +288,23 @@ class MainActivity : Activity() {
     override fun onPause() {
         activityResumed = false
         super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // The manifest keeps the activity across rotation/split-screen
+        // (WebViews must not reload), but the dashboard's swipe-card
+        // widths are computed from the window width at build time.
+        // Rebuild only the dashboard when that width changed, so a
+        // landscape-sized card never sits clipped in portrait (or
+        // vice versa). Other screens (forms, WebViews) are untouched;
+        // the account search query survives in its field.
+        if (mainReady && screen == Screen.Dashboard &&
+            newConfig.screenWidthDp > 0 &&
+            newConfig.screenWidthDp != dashboardWidthDp
+        ) {
+            show(Screen.Dashboard)
+        }
     }
 
     override fun onDestroy() {
@@ -648,49 +670,80 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(16))
         }
 
-        // Cards carousel: the non-account cards (Updates, Auto-approve,
-        // Group Chats, Backup) in one horizontally swipeable row, so
-        // the dashboard stays short however many accounts there are.
-        // Each card is narrower than the screen, so the next card
-        // peeks in at the edge as a swipe hint; the row is as tall as
-        // its tallest card. Sections are populated into these columns
-        // below, in code order, but displayed in carousel order.
-        val screenDp = resources.displayMetrics.widthPixels /
+        // Swipeable cards: Auto-approve, Group Chats and Backup in one
+        // horizontally swipeable row (Updates is NOT in here — it gets
+        // its own full-width row below, never swipeable). Account cards
+        // swipe the same way further down. Each card is narrower than
+        // the window (page padding 18dp a side), so one card shows in
+        // full and the next peeks in by ~24dp as a swipe hint.
+        // Titles live INSIDE the cards and every card is MATCH_PARENT
+        // tall in a WRAP_CONTENT row, so the row is exactly as tall as
+        // its tallest card and nothing is clipped vertically; the
+        // scroll view's small vertical padding (clipToPadding off)
+        // leaves room for the card shadow. Card inners are created
+        // here in display order and populated below, in code order.
+        val configWidthDp = resources.configuration.screenWidthDp
+        dashboardWidthDp = configWidthDp
+        val screenDp = if (configWidthDp > 0) configWidthDp.toFloat()
+        else resources.displayMetrics.widthPixels /
             resources.displayMetrics.density
-        val carouselCardWidth = ui.dp(minOf(340f, screenDp - 72f).toInt())
-        fun carouselColumn(): LinearLayout = ui.column().apply {
-            layoutParams = LinearLayout.LayoutParams(
-                carouselCardWidth, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = ui.dp(12) }
-        }
-        val updatesCol = carouselColumn()
-        val autoApproveCol = carouselColumn()
-        val groupChatsCol = carouselColumn()
-        val backupCol = carouselColumn()
+        val carouselCardWidth = ui.dp(
+            minOf(340f, (screenDp - 72f).coerceAtLeast(220f)).toInt())
+        fun carouselCard(inner: View, onClick: (() -> Unit)? = null): LinearLayout =
+            ui.cardView(inner, onClick).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    carouselCardWidth, ViewGroup.LayoutParams.MATCH_PARENT
+                ).apply { marginEnd = ui.dp(12) }
+            }
+        val autoApproveInner = ui.column()
+        val groupChatsInner = ui.column()
+        val backupInner = ui.column()
         val carouselRow = ui.row()
         carouselRow.gravity = Gravity.TOP
-        carouselRow.addView(updatesCol)
-        carouselRow.addView(autoApproveCol)
-        carouselRow.addView(groupChatsCol)
-        carouselRow.addView(backupCol)
+        carouselRow.clipChildren = false
+        carouselRow.addView(carouselCard(autoApproveInner))
+        carouselRow.addView(carouselCard(groupChatsInner) { show(Screen.Groups) })
+        carouselRow.addView(carouselCard(backupInner) { backupMenu() })
         val cardsCarousel = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
+            clipChildren = false
+            setPadding(0, ui.dp(4), 0, ui.dp(4))
             addView(carouselRow)
+        }
+        // Belt and braces for equal card heights: MATCH_PARENT in a
+        // horizontal LinearLayout already stretches to the tallest
+        // card; after the first layout, pin any shorter card to that
+        // height too. Feature-card content is static per dashboard
+        // build (toggles rebuild the screen), so this cannot clip.
+        carouselRow.post {
+            var tallest = 0
+            for (i in 0 until carouselRow.childCount) {
+                tallest = maxOf(tallest, carouselRow.getChildAt(i).height)
+            }
+            if (tallest > 0) {
+                for (i in 0 until carouselRow.childCount) {
+                    val child = carouselRow.getChildAt(i)
+                    val lp = child.layoutParams
+                    if (lp.height != tallest) {
+                        lp.height = tallest
+                        child.layoutParams = lp
+                    }
+                }
+            }
         }
 
         // ---- Group Chats card (iOS DashboardView.groupChatsCard) ----
-        groupChatsCol.addView(ui.label("Group Chats", 17f, ui.text, true))
-        groupChatsCol.addView(ui.spacer(12))
-        val gcInner = ui.row()
-        gcInner.addView(ui.gradientTile("👥", 52, 22f))
-        val gcCol = ui.column()
-        gcCol.addView(ui.label("Group Chats", 17f, ui.text, true))
-        gcCol.addView(ui.spacer(2))
-        gcCol.addView(ui.mutedLabel("Your groups, with @mentions, roles, review and A2A relay.", 15f))
-        gcInner.addView(gcCol, ui.lp(0, weight = 1f, start = 14))
-        gcInner.addView(ui.label("›", 22f, ui.muted))
-        groupChatsCol.addView(ui.cardView(gcInner) { show(Screen.Groups) })
+        // Title inside the card (once), tile + description under it.
+        groupChatsInner.addView(ui.label("Group Chats", 17f, ui.text, true))
+        groupChatsInner.addView(ui.spacer(12))
+        val gcRow = ui.row()
+        gcRow.addView(ui.gradientTile("👥", 52, 22f))
+        gcRow.addView(
+            ui.mutedLabel("Your groups, with @mentions, roles, review and A2A relay.", 15f),
+            ui.lp(0, weight = 1f, start = 14))
+        gcRow.addView(ui.label("›", 22f, ui.muted))
+        groupChatsInner.addView(gcRow)
 
         if (store.accounts.isEmpty()) {
             // iOS emptyState.
@@ -710,8 +763,6 @@ class MainActivity : Activity() {
             empty.addView(ui.spacer(8))
             empty.addView(ui.textButton("Import a backup instead") { pickImportFile() })
             col.addView(ui.cardView(empty))
-            col.addView(ui.spacer(24))
-            col.addView(cardsCarousel)
             col.addView(ui.spacer(24))
         } else {
             // ---- Summary card (iOS DashboardView.summaryCard) ----
@@ -758,10 +809,19 @@ class MainActivity : Activity() {
             }
             col.addView(ui.heroCard(heroInner))
             col.addView(ui.spacer(24))
+        }
 
-            col.addView(cardsCarousel)
-            col.addView(ui.spacer(24))
+        // Updates: its own full-width row, compact, never swipeable
+        // (the update banner itself stays at the top when shown).
+        addUpdatesSection(col)
+        col.addView(ui.spacer(24))
 
+        // Auto-approve / Group Chats / Backup: swipe sideways.
+        col.addView(cardsCarousel)
+        col.addView(ui.spacer(24))
+
+        if (store.accounts.isNotEmpty()) {
+            val n = store.accounts.size
             // ---- Accounts header (iOS DashboardView.accountsSection) ----
             val accHead = ui.row()
             accHead.addView(ui.label("Accounts", 17f, ui.text, true))
@@ -781,20 +841,33 @@ class MainActivity : Activity() {
             col.addView(accHead)
             col.addView(ui.spacer(12))
 
-            // Search: filters the account cards below by name or
-            // email, case-insensitive, in place (no dashboard
-            // rebuild, so focus and keyboard stay put). Display
-            // only: account data and order are untouched.
-            val accountCardViews = mutableListOf<Triple<View, View, String>>()
+            // Account cards swipe sideways like the feature cards:
+            // one card in full, the next peeking in. Search (above
+            // the row) filters them by name or email, case-insensitive,
+            // in place — visibility toggles only, no dashboard rebuild,
+            // so focus and keyboard stay put. Display only: account
+            // data and order are untouched, Manage/reorder unchanged.
+            val accountsRow = ui.row()
+            accountsRow.gravity = Gravity.TOP
+            accountsRow.clipChildren = false
+            val accountsCarousel = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                clipToPadding = false
+                clipChildren = false
+                setPadding(0, ui.dp(4), 0, ui.dp(4))
+                addView(accountsRow)
+            }
+            val accountCardViews = mutableListOf<Pair<View, String>>()
             val noSearchResults = ui.mutedLabel("", 14f)
             noSearchResults.visibility = View.GONE
+            val noSearchSpacer = ui.spacer(12)
+            noSearchSpacer.visibility = View.GONE
             fun applyAccountSearch() {
                 val query = accountSearchQuery.trim().lowercase()
                 var shown = 0
-                for ((card, spacer, haystack) in accountCardViews) {
+                for ((card, haystack) in accountCardViews) {
                     val match = query.isEmpty() || haystack.contains(query)
                     card.visibility = if (match) View.VISIBLE else View.GONE
-                    spacer.visibility = if (match) View.VISIBLE else View.GONE
                     if (match) shown++
                 }
                 accountsCountPill.text =
@@ -805,9 +878,14 @@ class MainActivity : Activity() {
                             "Try a different name or email, or clear the search " +
                             "to see all $n accounts."
                     noSearchResults.visibility = View.VISIBLE
+                    noSearchSpacer.visibility = View.VISIBLE
                 } else {
                     noSearchResults.visibility = View.GONE
+                    noSearchSpacer.visibility = View.GONE
                 }
+                // Back to the first match: a filtered row must never
+                // sit scrolled past its end showing blank space.
+                accountsCarousel.post { accountsCarousel.scrollTo(0, 0) }
             }
             val searchRow = ui.row()
             val searchInput = ui.input("Search accounts by name or email", accountSearchQuery)
@@ -836,7 +914,8 @@ class MainActivity : Activity() {
             col.addView(searchRow)
             col.addView(ui.spacer(12))
             col.addView(noSearchResults)
-            col.addView(ui.spacer(12))
+            col.addView(noSearchSpacer)
+            col.addView(accountsCarousel)
 
             for (acc in store.accounts) {
                 val inner = ui.column()
@@ -867,23 +946,28 @@ class MainActivity : Activity() {
                 inner.addView(ui.spacer(14))
                 inner.addView(quotaRows(acc))
                 val accountCard = ui.cardView(inner) { show(Screen.Account(acc.id)) }
-                val accountSpacer = ui.spacer(12)
-                col.addView(accountCard)
-                col.addView(accountSpacer)
-                accountCardViews.add(Triple(
-                    accountCard, accountSpacer,
+                accountCard.layoutParams = LinearLayout.LayoutParams(
+                    carouselCardWidth, ViewGroup.LayoutParams.MATCH_PARENT
+                ).apply { marginEnd = ui.dp(12) }
+                accountCard.contentDescription = acc.name
+                // Long-press opens the same Manage screen as the
+                // Manage button (rename / reorder / proxy / delete);
+                // a plain tap still opens the account.
+                accountCard.setOnLongClickListener {
+                    manageSelected.clear(); show(Screen.Manage); true
+                }
+                accountsRow.addView(accountCard)
+                accountCardViews.add(Pair(
+                    accountCard,
                     (acc.name + " " + (acc.email ?: "")).lowercase()))
             }
             applyAccountSearch()
         }
 
-        // ---- Updates (manual check; the banner itself is at the top) ----
-        addUpdatesSection(updatesCol)
-
-        // ---- Auto-approve audit ----
-        autoApproveCol.addView(ui.label("Auto-approve", 17f, ui.text, true))
-        autoApproveCol.addView(ui.spacer(12))
-        val aaInner = ui.column()
+        // ---- Auto-approve audit (title inside the card) ----
+        val aaInner = autoApproveInner
+        aaInner.addView(ui.label("Auto-approve", 17f, ui.text, true))
+        aaInner.addView(ui.spacer(12))
         aaInner.addView(ui.mutedLabel(
             "Off by default, per account (Manage accounts): Filtered clicks one-time “Allow” " +
                 "buttons but keeps payment, sending email/messages to people, delete-purpose, " +
@@ -929,21 +1013,23 @@ class MainActivity : Activity() {
                     13f, ui.text))
             }
         }
-        autoApproveCol.addView(ui.cardView(aaInner))
 
         // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
-        backupCol.addView(ui.label("Backup", 17f, ui.text, true))
-        backupCol.addView(ui.spacer(12))
-        val bkInner = ui.row()
-        bkInner.addView(ui.colorTile("⇪", "#007AFF", 36, 18f, 9))
+        // Title and the unprotected-file note inside the card, so the
+        // whole section swipes as one piece and nothing is cut off.
+        val bkInner = backupInner
+        bkInner.addView(ui.label("Backup", 17f, ui.text, true))
+        bkInner.addView(ui.spacer(12))
+        val bkRow = ui.row()
+        bkRow.addView(ui.colorTile("⇪", "#007AFF", 36, 18f, 9))
         val bkCol = ui.column()
         bkCol.addView(ui.label("Export / Import backup", 15f, ui.text, true))
         bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
-        bkInner.addView(bkCol, ui.lp(0, weight = 1f, start = 12))
-        bkInner.addView(ui.label("›", 22f, ui.muted))
-        backupCol.addView(ui.cardView(bkInner) { backupMenu() })
-        backupCol.addView(ui.spacer(8))
-        backupCol.addView(ui.mutedLabel(
+        bkRow.addView(bkCol, ui.lp(0, weight = 1f, start = 12))
+        bkRow.addView(ui.label("›", 22f, ui.muted))
+        bkInner.addView(bkRow)
+        bkInner.addView(ui.spacer(8))
+        bkInner.addView(ui.mutedLabel(
             "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
                 "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
 
@@ -1007,10 +1093,14 @@ class MainActivity : Activity() {
         }
     }
 
-    /** "Updates" heading + manual-check card, placed near the top. */
+    /**
+     * "Updates" heading + manual-check card as its own full-width
+     * row on the dashboard. Deliberately outside the swipeable
+     * cards row: this one never moves sideways.
+     */
     private fun addUpdatesSection(col: LinearLayout) {
         col.addView(ui.label("Updates", 17f, ui.text, true))
-        col.addView(ui.spacer(12))
+        col.addView(ui.spacer(8))
         col.addView(updateCheckCard())
     }
 
@@ -1022,6 +1112,10 @@ class MainActivity : Activity() {
      * position and take this row (and its result) off screen.
      */
     private fun updateCheckCard(): View {
+        // Compact single row: tile, title + installed version, and
+        // the check button beside them (full width, so the button
+        // text never squeezes the labels off the card). The result
+        // line appears under the row only when there is one.
         val inner = ui.column()
         val row = ui.row()
         row.addView(ui.colorTile("↻", "#34C759", 36, 18f, 9))
@@ -1030,30 +1124,28 @@ class MainActivity : Activity() {
         textCol.addView(ui.mutedLabel(
             "Installed version v${currentVersion ?: "?"}", 12f))
         row.addView(textCol, ui.lp(0, weight = 1f, start = 12))
-        inner.addView(row)
-        inner.addView(ui.spacer(10))
         val button = ui.button(
-            if (updateChecking) "Checking…" else "Check for updates"
+            if (updateChecking) "Checking…" else "Check"
         ) { manualCheckForUpdate() }
         if (updateChecking) {
             button.isEnabled = false
             button.alpha = 0.6f
         }
         updateCheckButton = button
-        inner.addView(button, ui.lp(ui.match))
+        row.addView(button, ui.lp(ui.wrap, start = 12))
+        inner.addView(row)
         val status = ui.mutedLabel(updateCheckMessage ?: "", 13f)
         status.visibility =
             if (updateCheckMessage.isNullOrEmpty()) View.GONE else View.VISIBLE
         updateCheckStatus = status
-        inner.addView(ui.spacer(8))
-        inner.addView(status)
+        inner.addView(status, ui.lp(ui.match, top = 8))
         return ui.cardView(inner)
     }
 
     /** Refreshes the check row in place (no dashboard rebuild). */
     private fun refreshUpdateCheckRow() {
         updateCheckButton?.let { button ->
-            button.text = if (updateChecking) "Checking…" else "Check for updates"
+            button.text = if (updateChecking) "Checking…" else "Check"
             button.isEnabled = !updateChecking
             button.alpha = if (updateChecking) 0.6f else 1f
         }
