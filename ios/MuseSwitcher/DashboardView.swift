@@ -25,6 +25,7 @@ struct DashboardView: View {
     @State private var showGroupChats = false
     @State private var pendingAutoApprove: MuseAccount?
     @State private var showAutoApproveConfirmation = false
+    @AppStorage("keepAwakeForAutoApprove") private var keepAwake = false
 
     var body: some View {
         ScrollView {
@@ -508,6 +509,21 @@ struct DashboardView: View {
                 Text("Off by default, per account. Long-press an account card to turn it on for that account only. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked; payment, sending email/messages, deleting, passwords/security, “Always allow” and anything ambiguous always stay manual. The setting is local to this iPhone and is not included in cookie backups.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Divider()
+                Toggle(isOn: $keepAwake) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep screen awake for auto-approve")
+                            .font(.subheadline.weight(.semibold))
+                        Text("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. Keep the app open on the account's chat. Uses more battery.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if keepAwake && !store.accounts.contains(where: { $0.autoApprove }) {
+                    Text("No account has auto-approve on yet — long-press an account card to turn it on.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 if store.autoApproveLog.isEmpty {
                     Text("No auto-approvals logged yet.")
                         .font(.caption)

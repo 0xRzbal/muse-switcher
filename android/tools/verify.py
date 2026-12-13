@@ -22,7 +22,13 @@ check(f"{len(xmls)} XML files parse", True)
 adapter = json.loads((ROOT/"app/src/main/assets/adapter.json").read_text())
 check("adapter.json parses, 34 transient words", len(adapter["transientStatusWords"]) == 34)
 man = (ROOT/"app/src/main/AndroidManifest.xml").read_text()
-check("manifest: INTERNET only", man.count("uses-permission") == 1 and "INTERNET" in man)
+check("manifest: minimal permissions (INTERNET + opt-in background auto-approve)",
+      all(s in man for s in ("INTERNET", "FOREGROUND_SERVICE",
+          "FOREGROUND_SERVICE_SPECIAL_USE", "POST_NOTIFICATIONS",
+          "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"))
+      and man.count("uses-permission") == 5
+      and ".AutoApproveService" in man
+      and 'foregroundServiceType="specialUse"' in man)
 check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and 'allowBackup="false"' in man)
 gradle = (ROOT/"app/build.gradle.kts").read_text()
 check("universal APK: no abiFilters / ndk / splits",
@@ -105,8 +111,8 @@ check("WebViews: popups enabled + onCreateWindow + onCloseWindow",
         "javaScriptCanOpenWindowsAutomatically = true",
         "override fun onCreateWindow", "override fun onCloseWindow",
         "WebView.WebViewTransport")))
-check("WebViews: single setProfile call site (popup cannot take another profile)",
-      src.count("WebViewCompat.setProfile(") == 1)
+check("setProfile call sites: account view + background service only",
+      src.count("WebViewCompat.setProfile(") == 2)
 check("WebViews: popup returns to muse.ai, non-auth ejected, popup closed",
       "popups[accountId] === view" in src and "closePopup(accountId)" in src)
 check("MainActivity: popup overlay wired (layer + open/close callbacks)",

@@ -7,7 +7,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -132,6 +137,10 @@ class MainActivity : Activity() {
         webViews.protectedIds = {
             val ids = mutableSetOf<String>()
             (screen as? Screen.Account)?.let { ids.add(it.id) }
+            // Auto-approve accounts stay cached while background mode is on.
+            if (AutoApproveService.isEnabled(this)) {
+                store.accounts.filter { it.autoApprove }.forEach { ids.add(it.id) }
+            }
             store.accounts.forEach { acc ->
                 val v = webViews.existing(acc.id)
                 if (v != null && engine.mountedWebViews.any { it === v }) ids.add(acc.id)
@@ -173,7 +182,11 @@ class MainActivity : Activity() {
         scope.launch {
             while (true) {
                 delay(5000)
-                for (id in webViews.liveIds()) webViews.drainAutoApproveLog(id)
+                for (id in webViews.liveIds()) {
+                    webViews.drainAutoApproveLog(id)
+                    AutoApproveService.saveLastUrl(
+                        this@MainActivity, id, webViews.existing(id)?.url)
+                }
             }
         }
     }
@@ -586,6 +599,30 @@ class MainActivity : Activity() {
                 "Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked; " +
                 "payment, sending email/messages, deleting, passwords/security, “Always allow” and anything " +
                 "ambiguous always stay manual. The setting is local to this phone and is not included in cookie backups.", 13f))
+        aaInner.addView(ui.spacer(10))
+        val bgOn = AutoApproveService.isEnabled(this)
+        val aaAccounts = store.accounts.filter { it.autoApprove }
+        aaInner.addView(ui.label(
+            if (bgOn) "🌙 Background mode ON — approvals keep working with the app closed"
+            else "🌙 Background mode OFF", 14f, if (bgOn) ui.warn else ui.text, true))
+        aaInner.addView(ui.spacer(4))
+        aaInner.addView(ui.mutedLabel(
+            "Keeps the pages of auto-approve accounts alive in a foreground service " +
+                "(persistent notification, Stop button included), so approvals are clicked " +
+                "while you are away — even after closing the app from recents. Open each " +
+                "account once first so its chat page is known. Accounts with an active " +
+                "proxy are skipped in background mode (Android proxy is app-wide; their " +
+                "page is never fetched direct). Max ${AutoApproveService.MAX_ACCOUNTS} accounts. " +
+                "Uses some battery while on.", 13f))
+        aaInner.addView(ui.spacer(8))
+        aaInner.addView(ui.button(
+            if (bgOn) "Turn off background mode" else "Turn on background mode"
+        ) { toggleBackgroundAutoApprove() }, ui.lp(ui.match))
+        if (aaAccounts.isEmpty()) {
+            aaInner.addView(ui.spacer(6))
+            aaInner.addView(ui.mutedLabel(
+                "No account has auto-approve on yet — turn it on per account in Manage first.", 13f))
+        }
         if (store.autoApproveLog.isEmpty()) {
             aaInner.addView(ui.spacer(8))
             aaInner.addView(ui.mutedLabel("No auto-approvals logged yet.", 13f))
@@ -622,6 +659,47 @@ class MainActivity : Activity() {
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
+    }
+
+    private fun toggleBackgroundAutoApprove() {
+        if (AutoApproveService.isEnabled(this)) {
+            AutoApproveService.stop(this)
+            toast("Background auto-approve off.")
+            show(Screen.Dashboard)
+            return
+        }
+        if (store.accounts.none { it.autoApprove }) {
+            toast("Turn on auto-approve for at least one account first (Manage accounts).")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 51)
+        }
+        AutoApproveService.start(this)
+        toast("Background auto-approve on. A persistent notification shows it is running.")
+        // Battery optimisation can still kill the service on some phones.
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+            confirm(
+                "Allow unrestricted battery?",
+                "Android may stop background auto-approve to save battery. " +
+                    "Allow Muse Switcher to ignore battery optimisation so approvals " +
+                    "keep working while you are away?",
+                "Open setting"
+            ) {
+                try {
+                    startActivity(Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")))
+                } catch (e: Exception) {
+                    toast("Could not open the battery setting on this phone.")
+                }
+            }
+        }
+        show(Screen.Dashboard)
     }
 
     private fun refreshLiveQuota() {

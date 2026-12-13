@@ -24,6 +24,8 @@ struct ContentView: View {
     @State private var currentWebView: WKWebView?
     @State private var currentAccountID: UUID?
     @State private var showDownloadShare = false
+    @AppStorage("keepAwakeForAutoApprove") private var keepAwake = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -34,6 +36,12 @@ struct ContentView: View {
         }
         .onAppear {
             applySelection(store.selection)
+            applyKeepAwake()
+        }
+        .onChange(of: keepAwake) { _, _ in applyKeepAwake() }
+        .onChange(of: scenePhase) { _, _ in applyKeepAwake() }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: store.selection) { _, newSelection in
             applySelection(newSelection)
@@ -61,6 +69,17 @@ struct ContentView: View {
         .fullScreenCover(isPresented: popupBinding) {
             if let popup = webViewManager.popupWebView {
                 PopupWebView(popup: popup)
+            }
+        }
+        .overlay(alignment: .top) {
+            if keepAwake && scenePhase == .active {
+                Text("☀️ Keep-awake on — screen stays on for auto-approve")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.orange.opacity(0.9), in: Capsule())
+                    .foregroundStyle(.white)
+                    .padding(.top, 4)
             }
         }
         // Download banner: progress, then "Saved …" with a Share button
@@ -117,6 +136,14 @@ struct ContentView: View {
     // MARK: - Destination
 
     @ViewBuilder
+    /// Keep-awake for auto-approve: iOS suspends background apps, so
+    /// the honest mobile mode is "app in front, screen stays on".
+    /// The idle timer is restored the moment the toggle goes off or
+    /// the app leaves the foreground.
+    private func applyKeepAwake() {
+        UIApplication.shared.isIdleTimerDisabled = keepAwake && scenePhase == .active
+    }
+
     private func accountDestination(id: UUID) -> some View {
         if let account = store.account(id: id),
            currentAccountID == id,
