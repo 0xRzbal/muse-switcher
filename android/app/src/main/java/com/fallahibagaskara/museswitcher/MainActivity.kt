@@ -2639,15 +2639,16 @@ class MainActivity : Activity() {
         if (m.isUser) {
             // Own messages: blue bubble on the right.
             val row = ui.row()
-            row.gravity = Gravity.BOTTOM
-            row.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
+            row.gravity = Gravity.BOTTOM or Gravity.END
             val bubble = ui.column()
             bubble.background = ui.bubbleBg(mine = true)
             bubble.setPadding(ui.dp(13), ui.dp(9), ui.dp(13), ui.dp(9))
+            val maxBubbleText = (resources.displayMetrics.widthPixels * 0.74).toInt()
             bubble.addView(ui.label(m.content, 14.5f, android.graphics.Color.WHITE)
-                .apply { setTextIsSelectable(true) })
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
             bubble.setOnLongClickListener { messageMenu(groupId, m); true }
-            row.addView(bubble, ui.lp(0, weight = 4f))
+            row.addView(bubble, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             row.addView(ui.gradientTile("\uD83D\uDC64", 30, 15f, 9), ui.lp(ui.wrap, start = 8))
             return row
         }
@@ -2676,8 +2677,10 @@ class MainActivity : Activity() {
         val bubble = ui.column()
         bubble.background = ui.bubbleBg(mine = false)
         bubble.setPadding(ui.dp(13), ui.dp(9), ui.dp(13), ui.dp(9))
+        val maxBubbleText = (resources.displayMetrics.widthPixels * 0.74).toInt()
         if (m.content.isNotEmpty()) {
-            bubble.addView(ui.label(m.content, 14.5f).apply { setTextIsSelectable(true) })
+            bubble.addView(ui.label(m.content, 14.5f)
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
         } else if (!m.status.isTerminal) {
             bubble.addView(ui.mutedLabel(progress ?: when (m.status) {
                 GroupChatStatus.QUEUED -> "Antre — mulai saat slot kosong."
@@ -2689,7 +2692,9 @@ class MainActivity : Activity() {
             bubble.addView(ui.label(it, 13f, ui.danger))
         }
         bubble.setOnLongClickListener { messageMenu(groupId, m); true }
-        col.addView(bubble)
+        col.addView(bubble, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { gravity = Gravity.START })
         row.addView(col, ui.lp(0, weight = 1f, start = 8))
         if (m.status in listOf(
                 GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT)
