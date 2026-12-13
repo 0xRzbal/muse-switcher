@@ -831,9 +831,6 @@ class MainActivity : Activity() {
                 }
                 val card = ui.compactCard(inner) { show(Screen.Account(acc.id)) }
                 card.contentDescription = acc.name
-                card.setOnLongClickListener {
-                    manageSelected.clear(); show(Screen.Manage); true
-                }
                 col.addView(card)
                 col.addView(ui.spacer(8))
             }
