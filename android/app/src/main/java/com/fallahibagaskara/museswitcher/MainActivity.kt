@@ -753,30 +753,6 @@ class MainActivity : Activity() {
             empty.addView(ui.textButton("Import backup") { pickImportFile() })
             col.addView(ui.cardView(empty))
         } else {
-            // Slim summary strip: most-quota account + quota refresh.
-            val best = store.accounts.mapNotNull { acc ->
-                store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
-            }.maxByOrNull { it.second }
-            val strip = ui.row()
-            strip.addView(ui.gradientTile("\u26A1", 36, 16f, 11))
-            val stripCol = ui.column()
-            if (best != null) {
-                stripCol.addView(ui.mutedLabel("Kuota terbanyak", 12f))
-                stripCol.addView(ui.label("${best.first.name} — ${best.second}% tersisa", 15f, ui.text, true))
-            } else {
-                stripCol.addView(ui.label("Kuota belum dicek", 15f, ui.text, true))
-                stripCol.addView(ui.mutedLabel("Buka akun untuk memuat kuotanya", 12f))
-            }
-            strip.addView(stripCol, ui.lp(0, weight = 1f, start = 12))
-            if (webViews.liveIds().isNotEmpty()) {
-                val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
-                val pill = ui.ghostPillButton(if (refreshing) "\u21BB Memuat…" else "\u21BB Kuota") { refreshLiveQuota() }
-                if (refreshing) { pill.isEnabled = false; pill.alpha = 0.6f }
-                strip.addView(pill)
-            }
-            col.addView(ui.compactCard(strip) { best?.let { show(Screen.Account(it.first.id)) } })
-            col.addView(ui.spacer(16))
-
             // Accounts header.
             val accHead = ui.row()
             accHead.addView(ui.label("Akun", 17f, ui.text, true))
@@ -849,7 +825,25 @@ class MainActivity : Activity() {
         col.addView(ui.mutedLabel("Multi-Muse ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
         page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(24))
-        return ui.scroll(page)
+        val refresh = androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this)
+        refresh.setColorSchemeColors(ui.accent)
+        refresh.setProgressBackgroundColorSchemeColor(ui.card)
+        refresh.addView(ui.scroll(page))
+        refresh.setOnRefreshListener {
+            refreshLiveQuota()
+            // Stop the spinner once quota checks settle (max ~20s).
+            val deadline = System.currentTimeMillis() + 20_000
+            fun poll() {
+                val busy = store.accounts.any { webViews.quota.isRefreshing(it.id) }
+                if (!busy || System.currentTimeMillis() > deadline) {
+                    refresh.isRefreshing = false
+                } else {
+                    refresh.postDelayed({ poll() }, 500)
+                }
+            }
+            refresh.postDelayed({ poll() }, 800)
+        }
+        return refresh
     }
 
     /** rzbal fork: Settings holds Updates, Backup and Auto-approve. */

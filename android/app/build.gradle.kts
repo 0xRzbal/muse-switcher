@@ -38,8 +38,8 @@ android {
         applicationId = "xyz.rzbal.museswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 46
-        versionName = "1.11.0"
+        versionCode = 47
+        versionName = "1.11.1"
         // rzbal fork: built-in relay proxy password (CI secret; empty in
         // public builds, where the relay presets simply stay unfilled).
         val relayPassword = System.getenv("RELAY_PROXY_PASSWORD") ?: ""
@@ -92,5 +92,6 @@ dependencies {
     // CookieManagerCompat.getCookieInfo; coroutines for the send/poll
     // engine. Nothing else.
     implementation("androidx.webkit:webkit:1.12.0")
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
