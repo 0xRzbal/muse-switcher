@@ -595,14 +595,18 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // - the button label is exactly a one-time "Allow" / "Approve"
         //   (never "Always allow" — a permanent grant is never clicked,
         //   not even in Full — nor "Confirm"/"Continue"/"Authorize"...),
-        //   or exactly a publish-action label ("Post photo", "Publish",
-        //   "Share", "Upload", ...) on a card that also carries its
-        //   negative pair ("Don't post", "Not now", "Cancel", ...),
-        //   exactly one affirmative button in total, an approval-style
-        //   prompt and publish/post/upload/share context in the card
-        //   text outside the buttons — so an ordinary Post/Share/Upload
-        //   button in the regular muse.ai UI is never clicked, and
-        //   "Send" is deliberately not a publish label;
+        //   or exactly a publish-action label ("Post photo", "Post
+        //   carousel", "Publish", "Share", "Upload", ...) or an archive
+        //   label ("Archive", "Archive items", 归档/封存...) on a card
+        //   that also carries its negative pair ("Don't post", "Don't
+        //   archive", "Not now", "Cancel", ...), exactly one affirmative
+        //   button in total, an approval-style prompt and action context
+        //   in the card text outside the buttons — so an ordinary
+        //   Post/Share/Upload/Archive button in the regular muse.ai UI
+        //   is never clicked, and "Send" is deliberately not a publish
+        //   label. Archive is reversible (unarchive), so it is
+        //   Filtered-eligible like publishing; any actual delete wording
+        //   on the card still blocks Filtered (see isDanger);
         // - it sits in a standard approval scope (dialog / permission /
         //   approval card / Approvals panel, or a small inline
         //   tool-approval card) that also offers a Deny/Reject/Cancel
@@ -633,28 +637,44 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // negative, single affirmative, approval prompt, publish context,
         // no form fields); a bare Post/Share/Upload in the regular UI
         // never qualifies. "Send" is not in here on purpose.
-        const PUBLISH_BTN_RE = /^(?:post|post photo|post video|post now|publish|publish now|publish post|share|share now|upload|upload now|发布|立即发布|发帖|上传|分享)$/i;
+        // Closed verb x noun set, exact match: Post/Publish/Share/Upload
+        // + carousel/story/reel/thread/tweet/photo(s)/video(s)/image(s),
+        // plus the bare/now forms and Mandarin equivalents. No substring
+        // or platform-suffix forms ("Post to Instagram" stays manual).
+        const PUBLISH_BTN_RE = /^(?:post|post now|publish|publish now|publish post|share|share now|upload|upload now|(?:post|publish|share|upload) (?:carousel|story|reel|thread|tweet|photo|photos|video|videos|image|images)|发布|立即发布|发帖|上传|分享|(?:发布|上传|分享)(?:轮播图|轮播|快拍|故事|短视频|推文|图片|照片|视频)|发(?:推文|快拍|轮播图))$/i;
+        // Archive-action affirmative labels, exact match only, clicked
+        // ONLY under the same extra guards (paired negative, single
+        // affirmative, approval prompt, archive context, no form
+        // fields); a bare Archive in the regular UI never qualifies.
+        const ARCHIVE_BTN_RE = /^(?:archive(?: (?:item|items|post|posts|photo|photos|video|videos|story|stories|reel|reels|carousel|thread|tweet|image|images|media))?|(?:归档|封存)(?:帖子|图片|照片|视频|项目|内容|快拍|短视频|轮播图)?)$/i;
+        // Approval prompt required for an archive label: stricter than
+        // publish — mere archive-question phrasing ("Archive this
+        // post?", 确认归档) does NOT qualify, so a regular in-app
+        // archive confirmation dialog stays manual.
+        const ARCHIVE_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:归档|封存)|需要你的允许|需要您的允许|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
         // Approval prompt required for a publish label: PROMPT_RE minus a
         // bare "confirm"/"需要确认" (a regular "Confirm share?" dialog must
         // not qualify), plus publish-question phrasing.
-        const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+        const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:发布|发帖|上传|分享)|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
         // Publish/post/upload/share context, judged on card text with the
         // button-label lines removed so the buttons alone cannot supply it.
         const PUBLISH_LABEL_CTX_RE = /发布|发帖|上传|分享|\bpublish\w*\b|\bupload\w*\b|\bpost(?:s|ing|ed)?\b|\bshar(?:e|es|ed|ing)\b/i;
+        const ARCHIVE_LABEL_CTX_RE = /归档|封存|\barchiv(?:e|es|ed|ing)\b/i;
         // Detection-only labels (pending-approval badge): broader on purpose.
         // Nothing in this list is ever auto-clicked unless it also matches
         // SINGLE_APPROVE_BTN_RE above.
         const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
-        const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|(?:暂不|不要|不)(?:发布|发帖|上传|分享)|deny|decline|reject|don't (?:allow|post|publish|share|upload)|do not (?:allow|post|publish|share|upload)|not now|cancel|never)$/i;
+        const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|(?:暂不|不要|不)(?:发布|发帖|上传|分享|归档|封存)|deny|decline|reject|don't (?:allow|post|publish|share|upload|archive)|do not (?:allow|post|publish|share|upload|archive)|keep|keep item|keep items|keep post|keep posts|not now|cancel|never)$/i;
         const clickedAt = new WeakMap();
         const clickTimes = [];
         const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim();
-        const publishCtxOf = (txt, btns) => {
+        const ctxTextOf = (txt, btns) => {
           const lbls = new Set(btns.map(getLbl));
-          const ctx = txt.split(/\n+/).map((s) => s.trim().replace(/[‘’]/g, "'").replace(/\s+/g, ' '))
+          return txt.split(/\n+/).map((s) => s.trim().replace(/[‘’]/g, "'").replace(/\s+/g, ' '))
             .filter((s) => s && !lbls.has(s)).join('\n').replace(/_/g, ' ');
-          return PUBLISH_LABEL_CTX_RE.test(ctx);
         };
+        const publishCtxOf = (txt, btns) => PUBLISH_LABEL_CTX_RE.test(ctxTextOf(txt, btns));
+        const archiveCtxOf = (txt, btns) => ARCHIVE_LABEL_CTX_RE.test(ctxTextOf(txt, btns));
         // Hard danger (Filtered): anywhere on the card, title or
         // description, this stays manual. Publishing/posting/uploading/
         // scheduling content is deliberately NOT in here any more.
@@ -696,13 +716,25 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           } catch (_) {}
           return parts.join('\n').replace(/_/g, ' ');
         };
-        const isDanger = (box, txt) => {
+        const isDanger = (box, txt, kind) => {
           const extra = window.__museAutoApproveExtraDanger || '';
           if (extra && extra.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean)
             .some((w) => txt.toLowerCase().includes(w.toLowerCase()))) return true;
           if (autoApproveMode() === 'full') return false;
           const norm = txt.replace(/_/g, ' ');
           if (HARD_DANGER_RE.test(norm)) return true;
+          if (kind === 'archive') {
+            // Archiving hides content but is reversible (unarchive), so
+            // it is Filtered-eligible like publishing, and a remove/移除
+            // mention ("removed from your profile") is the hide mechanism
+            // itself, not a veto. Any actual delete wording anywhere on
+            // the card still blocks Filtered: pure-delete stays manual,
+            // and an archive card that also deletes is not auto-clicked.
+            if (/删除|清空|\bdelete[ds]?\b|\berase[ds]?\b|\bwipe[ds]?\b|\bpurge[ds]?\b|\bdestroy(?:s|ed)?\b|\btrash(?:es|ed)?\b/i.test(norm)) return true;
+            if (SEND_TO_PEOPLE_RE.test(norm)) return true;
+            if (/\bshare\b[^.\n]{0,40}\bwith\b/i.test(norm) || /分享给/.test(norm)) return true;
+            return false;
+          }
           const head = headOf(box, txt);
           if (DELETE_RE.test(head)) return true;
           const publishCtx = PUBLISH_RE.test(head);
@@ -727,7 +759,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
         // One approval scope -> the single vetted button, or null.
         const vetApprovalScope = (box, maxText) => {
           const txt = (box.innerText || box.textContent || '').trim();
-          if (!txt || txt.length > maxText || isDanger(box, txt)) return null;
+          if (!txt || txt.length > maxText) return null;
           // A card with fields is a form (credentials, amounts, recipients),
           // never a plain tool approval.
           if (box.querySelector('input, textarea, select, [contenteditable="true"]')) return null;
@@ -736,10 +768,28 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) return null;
           const singles = btns.filter((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
           const publishBtns = btns.filter((b) => PUBLISH_BTN_RE.test(getLbl(b)));
-          if (singles.length + publishBtns.length !== 1) return null;
+          const archiveBtns = btns.filter((b) => ARCHIVE_BTN_RE.test(getLbl(b)));
+          // Exactly one affirmative in total: Allow/Approve XOR one
+          // publish action XOR one archive action; two affirmatives
+          // are ambiguous and stay manual.
+          if (singles.length + publishBtns.length + archiveBtns.length !== 1) return null;
+          // An Allow/Approve card whose request is archiving gets the
+          // same Filtered danger rules as an Archive-labelled card.
+          const kind = publishBtns.length === 1 ? 'publish' : archiveBtns.length === 1 ? 'archive'
+            : (ARCHIVE_LABEL_CTX_RE.test(txt) && /\ballow\s+.{0,40}?\bto\s+archive\b/i.test(txt) ? 'archive' : 'single');
+          if (isDanger(box, txt, kind)) return null;
           if (publishBtns.length === 1) {
             if (!PUBLISH_PROMPT_RE.test(txt) || !publishCtxOf(txt, btns)) return null;
             return publishBtns[0];
+          }
+          if (archiveBtns.length === 1) {
+            // Approval wording AND archive context in the card text
+            // around the buttons, so a bare Archive/Cancel pair in the
+            // regular UI (or an "Approvals" nav button in a wide scope)
+            // can never turn into an approval card.
+            const ctx = ctxTextOf(txt, btns);
+            if (!ARCHIVE_PROMPT_RE.test(ctx) || !ARCHIVE_LABEL_CTX_RE.test(ctx)) return null;
+            return archiveBtns[0];
           }
           if (!PROMPT_RE.test(txt)) return null;
           return singles[0];
@@ -764,7 +814,7 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
           const mainEl = document.body;
           if (mainEl) {
             const singles = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
-              .filter((b) => isClickable(b) && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
+              .filter((b) => isClickable(b) && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b)) || ARCHIVE_BTN_RE.test(getLbl(b))));
             for (const btn of singles) {
               let parent = btn.parentElement;
               for (let depth = 0; depth < 6 && parent && parent !== document.body; depth++) {
@@ -798,13 +848,21 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
               && btns.some((b) => PUBLISH_BTN_RE.test(getLbl(b)))) {
               return true;
             }
+            // A waiting archive card counts as pending too (same
+            // archive-context guard as clicking, so a regular
+            // Archive/Cancel dialog is not mistaken for an approval).
+            if (ARCHIVE_PROMPT_RE.test(txt) && archiveCtxOf(txt, btns)
+              && !box.querySelector('textarea, [contenteditable="true"]')
+              && btns.some((b) => ARCHIVE_BTN_RE.test(getLbl(b)))) {
+              return true;
+            }
           }
           // Inline approval card fallback inside main chat stream (e.g. tool call Allow/Deny buttons)
           const mainEl = document.querySelector('main, [role="main"]');
           if (mainEl) {
             const approveBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
               .filter((b) => !b.disabled && isNotHidden(b)
-                && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
+                && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b)) || ARCHIVE_BTN_RE.test(getLbl(b))));
             for (const ab of approveBtns) {
               let parent = ab.parentElement;
               for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
@@ -813,6 +871,9 @@ pub const RUNTIME_INIT_JS: &str = r####"  (() => {
                   const ctxTxt = (parent.innerText || parent.textContent || '').trim();
                   const promptOk = PUBLISH_BTN_RE.test(getLbl(ab))
                     ? (PUBLISH_PROMPT_RE.test(ctxTxt) && publishCtxOf(ctxTxt, siblingBtns)
+                      && !parent.querySelector('textarea, [contenteditable="true"]'))
+                    : ARCHIVE_BTN_RE.test(getLbl(ab))
+                    ? (ARCHIVE_PROMPT_RE.test(ctxTxt) && archiveCtxOf(ctxTxt, siblingBtns)
                       && !parent.querySelector('textarea, [contenteditable="true"]'))
                     : PROMPT_RE.test(ctxTxt);
                   if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && promptOk) {

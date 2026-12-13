@@ -2,10 +2,10 @@
 
 > Ultra-light native macOS 14+ (~3 MB) & Windows 10/11 (~3.8 MB) desktop client for Meta Muse (muse.ai) with OS-level multi-account container isolation, instant switching, quota tracking & cross-account handoff, multi-account group chat orchestration, SKILL.md & plugins, and encrypted WebDAV sync. Zero Electron, open-source (MIT).
 
-- Homepage (English): https://lucaisgrowing.github.io/muse-switcher/
-- Homepage (中文): https://lucaisgrowing.github.io/muse-switcher/zh.html
-- GitHub Repository: https://github.com/lucaisgrowing/muse-switcher
-- Latest Release: https://github.com/lucaisgrowing/muse-switcher/releases/latest
+- Homepage (English): https://fallahibagaskara.github.io/muse-switcher/
+- Homepage (中文): https://fallahibagaskara.github.io/muse-switcher/zh.html
+- GitHub Repository: https://github.com/fallahibagaskara/muse-switcher
+- Latest Release: https://github.com/fallahibagaskara/muse-switcher/releases/latest
 - License: MIT
 - Platforms: macOS 14.0+ (Apple Silicon), Windows 10/11 (x64)
 - Tech Stack: macOS (Swift 6, AppKit, WebKit `WKWebView` / `WKWebsiteDataStore`, CryptoKit) + Windows (Tauri v2, Rust, Edge WebView2) + shared Vite + TypeScript UI

@@ -2,9 +2,9 @@
 
 <p align="left">
   <a href="./README.md">English</a> | <strong>简体中文</strong> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/zh.html">项目主页</a> ·
-  <a href="https://github.com/lucaisgrowing/muse-switcher/releases/latest">下载安装包 (macOS .dmg / Windows .exe)</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
+  <a href="https://fallahibagaskara.github.io/muse-switcher/zh.html">项目主页</a> ·
+  <a href="https://github.com/fallahibagaskara/muse-switcher/releases/latest">下载安装包 (macOS .dmg / Windows .exe)</a> ·
+  <a href="https://fallahibagaskara.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
 <p align="center">
@@ -68,7 +68,7 @@
 
 ## 下载与构建（macOS 14+ / Windows 10 & 11）
 
-可直接从 **[GitHub Releases](https://github.com/lucaisgrowing/muse-switcher/releases/latest)** 下载对应平台安装包：
+可直接从 **[GitHub Releases](https://github.com/fallahibagaskara/muse-switcher/releases/latest)** 下载对应平台安装包：
 - **macOS (Apple Silicon)**：`Muse-Switcher-*-macOS-arm64.dmg`
 - **Windows (x64)**：`Muse-Switcher-*-Windows-x64-setup.exe`（基于系统内置 Edge WebView2，开箱即用）
 
@@ -102,10 +102,10 @@ MIT
 
 ## Star 趋势
 
-<a href="https://star-history.com/#lucaisgrowing/muse-switcher&Date">
+<a href="https://star-history.com/#fallahibagaskara/muse-switcher&Date">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=fallahibagaskara/muse-switcher&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=fallahibagaskara/muse-switcher&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=fallahibagaskara/muse-switcher&type=Date" />
  </picture>
 </a>

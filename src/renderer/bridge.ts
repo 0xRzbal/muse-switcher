@@ -26,7 +26,12 @@ export interface MuseDesktopApi {
   startWindowDrag: () => Promise<void>;
   toggleWindowZoom: () => Promise<void>;
   setMiniMode: (enabled: boolean) => Promise<{ mini: boolean }>;
+  setSplitView: (
+    secondaryAccountId: string | null,
+    ratio?: number
+  ) => Promise<{ secondaryAccountId: string | null; ratio: number }>;
   setActiveMuseZoom: (deltaOrZero: number) => Promise<{ zoomPercent: number }>;
+  freeBackgroundMemory: () => Promise<{ freed: number; warmCount: number }>;
   scanScheduledTasks: () => Promise<ScheduledTaskItem[]>;
   readActiveMuseLatestReply: () => Promise<{ ok: boolean; text: string; accountId?: string }>;
 
@@ -79,6 +84,11 @@ export interface MuseDesktopApi {
   cancelDownload: (id: string) => Promise<ManagerSnapshot>;
   clearFinishedDownloads: () => Promise<ManagerSnapshot>;
   injectTextToActiveMuse: (
+    text: string,
+    autoSubmit?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+  injectTextToAccount: (
+    accountId: string,
     text: string,
     autoSubmit?: boolean
   ) => Promise<{ ok: boolean; error?: string }>;
@@ -245,7 +255,10 @@ export function createNativeMuseApi(): MuseDesktopApi {
     startWindowDrag: () => invoke("startWindowDrag"),
     toggleWindowZoom: () => invoke("toggleWindowZoom"),
     setMiniMode: (enabled) => invoke("setMiniMode", Boolean(enabled)),
+    setSplitView: (secondaryAccountId, ratio) =>
+      invoke("setSplitView", secondaryAccountId ?? "", typeof ratio === "number" ? ratio : -1),
     setActiveMuseZoom: (deltaOrZero) => invoke("setActiveMuseZoom", Number(deltaOrZero)),
+    freeBackgroundMemory: () => invoke("freeBackgroundMemory"),
     scanScheduledTasks: () => invoke("scanScheduledTasks"),
     readActiveMuseLatestReply: () => invoke("readActiveMuseLatestReply"),
 
@@ -273,6 +286,8 @@ export function createNativeMuseApi(): MuseDesktopApi {
     cancelDownload: (id) => invoke("cancelDownload", id),
     clearFinishedDownloads: () => invoke("clearFinishedDownloads"),
     injectTextToActiveMuse: (text, autoSubmit) => invoke("injectTextToActiveMuse", text, Boolean(autoSubmit)),
+    injectTextToAccount: (accountId, text, autoSubmit) =>
+      invoke("injectTextToAccount", accountId, text, Boolean(autoSubmit)),
     exportActiveConversation: () => invoke("exportActiveConversation"),
 
     selectGroupChat: (groupId) => invoke("selectGroupChat", groupId),

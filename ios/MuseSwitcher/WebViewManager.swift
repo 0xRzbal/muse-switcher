@@ -1141,11 +1141,15 @@ enum AutoApproveScript {
     // and let the human decide. Both modes:
     // - muse.ai top frame only;
     // - the button label is exactly a one-time "Allow" / "Approve", or
-    //   exactly a publish action ("Post photo", "Publish now", "Share",
-    //   "Upload", 发布/发帖/上传/分享...) on a card that clearly asks
-    //   approval to publish/post/share/upload (paired "Don't post"-
-    //   style negative, approval wording, publish context in the card
-    //   text beyond the buttons themselves — see vetApprovalScope).
+    //   exactly a publish action ("Post photo", "Post carousel",
+    //   "Publish now", "Share", "Upload", 发布/发帖/上传/分享...) or an
+    //   archive action ("Archive", "Archive items", 归档/封存...) on a
+    //   card that clearly asks approval for that action (paired
+    //   "Don't post"/"Don't archive"-style negative, approval wording,
+    //   action context in the card text beyond the buttons themselves
+    //   — see vetApprovalScope). Archive is reversible (unarchive),
+    //   so it is Filtered-eligible like publishing; any actual delete
+    //   wording on the card still blocks Filtered (see isDanger).
     //   An ordinary Post/Publish/Share button in a composer or page UI
     //   has none of that pairing and is never clicked, and neither is
     //   "Send". Never "Always allow" — a permanent grant is never
@@ -1201,6 +1205,14 @@ enum AutoApproveScript {
     // this context test has its own regex including share/分享.
     const PUBLISH_CONTEXT_RE = /发布|发帖|上传|分享|帖子|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed|s)?\b|\bupload(?:ing|ed|s)?\b|\bshar(?:e|ing|ed)\b/i;
     const ALLOW_TO_PUBLISH_RE = /\ballow\s+.{0,40}?\bto\s+(?:post|publish|share|upload)\b/i;
+    // Archive-action cards ("Allow X to archive these items?"
+    // [Archive Items] [Don't archive]) get the same treatment with
+    // archive context. The prompt is stricter than publish: mere
+    // archive-question phrasing ("Archive this post?", 确认归档)
+    // does NOT qualify, so a regular in-app archive confirmation
+    // dialog (Archive/Cancel, no approval wording) stays manual.
+    const ARCHIVE_CONTEXT_RE = /归档|封存|\barchiv(?:e|es|ed|ing)\b/i;
+    const ARCHIVE_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:归档|封存)|需要你的允许|需要您的允许|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
     // A card whose main purpose is deleting: the request itself says
     // "allow X to delete/remove ...", or the MCP tool name is a delete
     // tool (files_delete, delete_file, ...). A delete word buried in a
@@ -1209,13 +1221,21 @@ enum AutoApproveScript {
     const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
     // Publish cards use a stricter prompt: bare "confirm" does not
     // qualify, so a regular "Confirm share?" dialog stays manual.
-    const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
+    const PUBLISH_PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|允许[^，。！？]{0,24}(?:发布|发帖|上传|分享)|需要你的允许|需要您的允许|需要确认(?:发布|分享|上传|发帖)|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续|发布|分享|上传|发帖)|确认(?:发布|分享|上传|发帖)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|allow\s+.{0,32}\bto\b/i;
     // Clickable labels, exact match only: one-time allow/approve, plus
     // publish actions (clickable ONLY inside a vetted publish-approval
     // card, see vetApprovalScope). "Always allow" is absent on purpose
     // and stays manual in Full too; "Send" is absent too.
     const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
-    const PUBLISH_BTN_RE = /^(?:post|post photo|post video|post now|publish|publish now|publish post|share|share now|upload|upload now|发布|立即发布|发帖|上传|分享)$/i;
+    // Closed verb x noun set, exact match: Post/Publish/Share/Upload
+    // + carousel/story/reel/thread/tweet/photo(s)/video(s)/image(s),
+    // plus the bare/now forms and Mandarin equivalents. No substring
+    // or platform-suffix forms ("Post to Instagram" stays manual).
+    const PUBLISH_BTN_RE = /^(?:post|post now|publish|publish now|publish post|share|share now|upload|upload now|(?:post|publish|share|upload) (?:carousel|story|reel|thread|tweet|photo|photos|video|videos|image|images)|发布|立即发布|发帖|上传|分享|(?:发布|上传|分享)(?:轮播图|轮播|快拍|故事|短视频|推文|图片|照片|视频)|发(?:推文|快拍|轮播图))$/i;
+    // Archive labels, exact match only, clickable ONLY inside a
+    // vetted archive-approval card (see vetApprovalScope); a bare
+    // Archive button in the regular UI never qualifies.
+    const ARCHIVE_BTN_RE = /^(?:archive(?: (?:item|items|post|posts|photo|photos|video|videos|story|stories|reel|reels|carousel|thread|tweet|image|images|media))?|(?:归档|封存)(?:帖子|图片|照片|视频|项目|内容|快拍|短视频|轮播图)?)$/i;
     // Detection-only labels (pending-approval badge): broader on purpose.
     // Nothing in this list is ever auto-clicked unless it also matches
     // SINGLE_APPROVE_BTN_RE above (publish labels are detected via
@@ -1224,7 +1244,7 @@ enum AutoApproveScript {
     // Paired negatives, including the publish-card forms ("Don't post"
     // and friends). A negative alone never clicks anything; it only
     // completes the approval-card shape vetApprovalScope requires.
-    const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|不发布|不要发布|不发帖|不要发帖|不上传|不要上传|不分享|不要分享|deny|decline|reject|don['’]t allow|do not allow|don['’]t post|do not post|don['’]t publish|do not publish|don['’]t share|do not share|don['’]t upload|do not upload|not now|cancel|never)$/i;
+    const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|不发布|不要发布|不发帖|不要发帖|不上传|不要上传|不分享|不要分享|不归档|不要归档|不封存|不要封存|deny|decline|reject|don['’]t allow|do not allow|don['’]t post|do not post|don['’]t publish|do not publish|don['’]t share|do not share|don['’]t upload|do not upload|don['’]t archive|do not archive|keep|keep item|keep items|keep post|keep posts|not now|cancel|never)$/i;
     const clickedAt = new WeakMap();
     const clickTimes = [];
     let lastPanelOpenAt = 0;
@@ -1242,7 +1262,8 @@ enum AutoApproveScript {
       const ctx = cardContext(txt, btns);
       return PUBLISH_CONTEXT_RE.test(ctx) || ALLOW_TO_PUBLISH_RE.test(ctx);
     };
-    const isDanger = (txt) => {
+    const hasArchiveContext = (txt, btns) => ARCHIVE_CONTEXT_RE.test(cardContext(txt, btns));
+    const isDanger = (txt, kind) => {
       // Full mode: no danger check at all (the exact-label, scope,
       // no-form, cooldown and rate-cap rules still apply).
       if (window.__museAutoApproveFull === true) return false;
@@ -1251,6 +1272,17 @@ enum AutoApproveScript {
           .some((w) => txt.toLowerCase().includes(w.toLowerCase()))) return true;
       if (HARD_DANGER_RE.test(txt)) return true;
       if (SEND_PERSON_RE.test(txt)) return true;
+      if (kind === 'archive') {
+        // Archiving hides content but is reversible (unarchive), so
+        // it is Filtered-eligible like publishing, and a remove/移除
+        // mention ("removed from your profile") is the hide mechanism
+        // itself, not a veto. Any actual delete wording anywhere on
+        // the card still blocks Filtered: pure-delete stays manual,
+        // and an archive card that also deletes is not auto-clicked.
+        if (/删除|清空|\bdelete[ds]?\b|\berase[ds]?\b|\bwipe[ds]?\b|\bpurge[ds]?\b|\bdestroy(?:s|ed)?\b|\btrash(?:es|ed)?\b/i.test(txt)) return true;
+        if (PLATFORM_SEND_RE.test(txt)) return true;
+        return false;
+      }
       const publishing = PUBLISH_RE.test(txt);
       if (PLATFORM_SEND_RE.test(txt) && !publishing) return true;
       if (DELETE_RE.test(txt)) {
@@ -1282,7 +1314,7 @@ enum AutoApproveScript {
     // One approval scope -> the single vetted button, or null.
     const vetApprovalScope = (box, maxText) => {
       const txt = (box.innerText || box.textContent || '').trim();
-      if (!txt || txt.length > maxText || !PROMPT_RE.test(txt) || isDanger(txt)) return null;
+      if (!txt || txt.length > maxText) return null;
       // A card with fields is a form (credentials, amounts, recipients),
       // never a plain tool approval — in Full mode too.
       if (box.querySelector('input, textarea, select, [contenteditable="true"]')) return null;
@@ -1291,10 +1323,18 @@ enum AutoApproveScript {
       if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) return null;
       const singles = btns.filter((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
       const publishes = btns.filter((b) => PUBLISH_BTN_RE.test(getLbl(b)));
+      const archives = btns.filter((b) => ARCHIVE_BTN_RE.test(getLbl(b)));
       // Exactly one affirmative in total: Allow/Approve XOR one publish
-      // action. Two affirmatives (Allow + Post photo, Post + Share...)
-      // are ambiguous and stay manual.
-      if (singles.length + publishes.length !== 1) return null;
+      // action XOR one archive action. Two affirmatives (Allow + Post
+      // photo, Post + Share, Archive + Allow...) are ambiguous and
+      // stay manual.
+      if (singles.length + publishes.length + archives.length !== 1) return null;
+      // An Allow/Approve card whose request is archiving gets the same
+      // Filtered danger rules as an Archive-labelled card, so the
+      // label form is never stricter/looser than the Allow form.
+      const kind = publishes.length === 1 ? 'publish' : archives.length === 1 ? 'archive'
+        : (ARCHIVE_CONTEXT_RE.test(txt) && /\ballow\s+.{0,40}?\bto\s+archive\b/i.test(txt) ? 'archive' : 'single');
+      if (isDanger(txt, kind)) return null;
       // A publish label additionally needs BOTH approval wording and
       // publish context in the card text around the buttons — not in
       // button labels, so an unrelated "Approvals" nav button caught
@@ -1305,8 +1345,16 @@ enum AutoApproveScript {
         const ctx = cardContext(txt, btns);
         if (!PUBLISH_PROMPT_RE.test(ctx)) return null;
         if (!PUBLISH_CONTEXT_RE.test(ctx) && !ALLOW_TO_PUBLISH_RE.test(ctx)) return null;
-      }
-      return singles[0] || publishes[0];
+      } else if (archives.length === 1) {
+        // Same guards as publish: approval wording AND archive
+        // context in the card text around the buttons (paired
+        // negative + no form fields were required above), so a bare
+        // Archive/Cancel pair in the regular UI never qualifies.
+        const ctx = cardContext(txt, btns);
+        if (!ARCHIVE_PROMPT_RE.test(ctx)) return null;
+        if (!ARCHIVE_CONTEXT_RE.test(ctx)) return null;
+      } else if (!PROMPT_RE.test(txt)) return null;
+      return singles[0] || publishes[0] || archives[0];
     };
     const findApprovalTarget = () => {
       const host = (location.hostname || '').toLowerCase();
@@ -1330,7 +1378,7 @@ enum AutoApproveScript {
       // a whole message quoting an approval can never qualify.
       const affirmatives = Array.from(document.querySelectorAll('button, [role="button"]'))
         .filter((b) => isClickable(b)
-          && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
+          && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b)) || ARCHIVE_BTN_RE.test(getLbl(b))));
       for (const btn of affirmatives) {
         let parent = btn.parentElement;
         for (let depth = 0; depth < 8 && parent && parent !== document.body; depth++) {
@@ -1355,8 +1403,9 @@ enum AutoApproveScript {
         // A waiting publish card counts as pending too (same publish-
         // context guard as clicking, so a composer Post/Cancel pair in
         // a dialog-shaped box is not mistaken for an approval).
-        const isApprove = (b) => APPROVE_BTN_RE.test(getLbl(b))
-          || (PUBLISH_BTN_RE.test(getLbl(b)) && hasPublishContext(txt, btns));
+          const isApprove = (b) => APPROVE_BTN_RE.test(getLbl(b))
+            || (PUBLISH_BTN_RE.test(getLbl(b)) && hasPublishContext(txt, btns))
+          || (ARCHIVE_BTN_RE.test(getLbl(b)) && hasArchiveContext(txt, btns));
         if (btns.some(isApprove) && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
           return true;
         }
@@ -1366,15 +1415,18 @@ enum AutoApproveScript {
       if (mainEl) {
         const approveBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
           .filter((b) => !b.disabled && isNotHidden(b)
-            && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b))));
+            && (APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b)) || ARCHIVE_BTN_RE.test(getLbl(b))));
         for (const ab of approveBtns) {
           let parent = ab.parentElement;
           for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
             const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
             if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
               const ctxTxt = (parent.innerText || parent.textContent || '').trim();
-              if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt)
-                  && (!PUBLISH_BTN_RE.test(getLbl(ab)) || hasPublishContext(ctxTxt, siblingBtns))) {
+              const abLbl = getLbl(ab);
+              const promptOk = ARCHIVE_BTN_RE.test(abLbl) ? ARCHIVE_PROMPT_RE.test(ctxTxt) : PROMPT_RE.test(ctxTxt);
+              const ctxOk = PUBLISH_BTN_RE.test(abLbl) ? hasPublishContext(ctxTxt, siblingBtns)
+                : ARCHIVE_BTN_RE.test(abLbl) ? hasArchiveContext(ctxTxt, siblingBtns) : true;
+              if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && promptOk && ctxOk) {
                 return true;
               }
             }
@@ -1399,7 +1451,7 @@ enum AutoApproveScript {
       const target = cands.find((b) => {
         const lbl = getLbl(b);
         const aria = b.getAttribute('aria-label') || '';
-        if (SINGLE_APPROVE_BTN_RE.test(lbl) || PUBLISH_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
+        if (SINGLE_APPROVE_BTN_RE.test(lbl) || PUBLISH_BTN_RE.test(lbl) || ARCHIVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
         return /^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
           || /\bapprovals?\b/i.test(aria);
       });

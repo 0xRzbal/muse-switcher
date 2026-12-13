@@ -390,7 +390,7 @@ struct RelayConfig: Codable, Equatable {
     relayUrl: String = "",
     roomId: String = generateRandomHex(12),
     e2eeKey: String = generateRelayE2EEKey(),
-    mobileBaseUrl: String = "https://lucaisgrowing.github.io/muse-switcher/mobile/"
+    mobileBaseUrl: String = "https://fallahibagaskara.github.io/muse-switcher/mobile/"
   ) {
     self.enabled = enabled
     self.port = port
@@ -414,7 +414,7 @@ struct RelayConfig: Codable, Equatable {
     let key = (try c.decodeIfPresent(String.self, forKey: .e2eeKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     e2eeKey = key.count >= 32 ? key : generateRelayE2EEKey()
     let base = (try c.decodeIfPresent(String.self, forKey: .mobileBaseUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    mobileBaseUrl = base.isEmpty ? "https://lucaisgrowing.github.io/muse-switcher/mobile/" : base
+    mobileBaseUrl = base.isEmpty ? "https://fallahibagaskara.github.io/muse-switcher/mobile/" : base
   }
 }
 

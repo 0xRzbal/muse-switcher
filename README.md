@@ -4,9 +4,9 @@
 
 <p align="left">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/">Website</a> ·
+  <a href="https://fallahibagaskara.github.io/muse-switcher/">Website</a> ·
   <a href="https://github.com/fallahibagaskara/muse-switcher/releases/latest">Download (macOS .dmg / Windows .exe / iOS .ipa / Android .apk)</a> ·
-  <a href="https://lucaisgrowing.github.io/muse-switcher/llms.txt">llms.txt</a>
+  <a href="https://fallahibagaskara.github.io/muse-switcher/llms.txt">llms.txt</a>
 </p>
 
 <p align="center">
@@ -98,6 +98,20 @@ to its authors.
   auto-updater points at this fork's releases.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
+
+### New in v1.7.9
+
+- **Merged from upstream v1.7.6–v1.7.9** (desktop, credited to the
+  upstream authors): **Split View** — two accounts side by side with a
+  draggable divider, swap/close controls, right-click an account to open
+  it in the right pane, and ⌘⇧\ / Ctrl+Shift+\ to toggle; quick
+  prompts and skills can optionally be sent to **both panes** at once.
+  **Background memory reclaim** — with background hibernation on, idle
+  hidden WebViews are unloaded after 4 minutes, plus a **Free RAM**
+  button in Settings (accounts with auto-approve on are never unloaded,
+  so their watcher keeps running). A fuller **English UI pass** covers
+  remaining Chinese strings, including native error messages, and the
+  macOS menu-bar icon is redrawn as stacked account cards.
 
 ### New in v1.7.7
 
@@ -213,10 +227,10 @@ MIT
 
 ## Star History
 
-<a href="https://star-history.com/#lucaisgrowing/muse-switcher&Date">
+<a href="https://star-history.com/#fallahibagaskara/muse-switcher&Date">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lucaisgrowing/muse-switcher&type=Date" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=fallahibagaskara/muse-switcher&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=fallahibagaskara/muse-switcher&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=fallahibagaskara/muse-switcher&type=Date" />
  </picture>
 </a>

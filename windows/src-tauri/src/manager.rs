@@ -35,6 +35,8 @@ use url::Url;
 const SIDEBAR_WIDTH: f64 = 284.0;
 const TOP_BAR_HEIGHT: f64 = 44.0;
 const ACCOUNT_SUBBAR_HEIGHT: f64 = 78.0;
+const SPLIT_HEADER_HEIGHT: f64 = 32.0;
+const SPLIT_DIVIDER_WIDTH: f64 = 6.0;
 const MAX_WARM_VIEWS: usize = 8;
 const AUTO_ROUTE_COOLDOWN_MS: i64 = 45_000;
 
@@ -58,6 +60,8 @@ struct InnerState {
   sidebar_collapsed: bool,
   mini_mode: bool,
   pre_mini_size: Option<(f64, f64)>,
+  split_secondary_account_id: Option<String>,
+  split_ratio: f64,
   active_zoom: HashMap<String, f64>,
   notice: Option<String>,
   update_state: UpdateState,
@@ -111,6 +115,8 @@ impl AppManager {
         sidebar_collapsed: false,
         mini_mode: false,
         pre_mini_size: None,
+        split_secondary_account_id: None,
+        split_ratio: 0.5,
         active_zoom: HashMap::new(),
         notice: None,
         update_state: UpdateState::initial(app_version),
@@ -262,9 +268,29 @@ impl AppManager {
       st.active_section == "accounts" && !st.modal_open && st.active_account_id.is_some();
     let (left_w, top_inset, stage_w, stage_h) =
       Self::stage_bounds_for_window(app, st.sidebar_collapsed, st.mini_mode);
+    let split_active = show_stage
+      && !st.mini_mode
+      && st.split_secondary_account_id.as_deref().is_some_and(|sid| {
+        st.active_account_id.as_deref() != Some(sid)
+          && st.store.accounts.iter().any(|a| a.id == sid)
+      });
+
+    let (pane_top, pane_h, left_pane_w, right_pane_x, right_pane_w) = if split_active {
+      let pt = top_inset + SPLIT_HEADER_HEIGHT;
+      let ph = (stage_h - SPLIT_HEADER_HEIGHT).max(160.0);
+      let usable_w = (stage_w - SPLIT_DIVIDER_WIDTH).max(240.0);
+      let lw = (usable_w * st.split_ratio.clamp(0.28, 0.72)).round();
+      let rw = (usable_w - lw).max(120.0);
+      (pt, ph, lw, left_w + lw + SPLIT_DIVIDER_WIDTH, rw)
+    } else {
+      (top_inset, stage_h, stage_w, left_w, stage_w)
+    };
 
     for (acc_id, entry) in st.warm_pool.iter_mut() {
-      let should_show = show_stage && st.active_account_id.as_deref() == Some(acc_id.as_str());
+      let is_primary = show_stage && st.active_account_id.as_deref() == Some(acc_id.as_str());
+      let is_secondary =
+        split_active && st.split_secondary_account_id.as_deref() == Some(acc_id.as_str());
+      let should_show = is_primary || is_secondary;
       let Some(wv) = app.get_webview(&entry.webview_label) else {
         continue;
       };
@@ -280,9 +306,14 @@ impl AppManager {
       }
       if should_show {
         let became_fg = !entry.is_foreground;
+        let (bx, bw) = if is_secondary {
+          (right_pane_x, right_pane_w)
+        } else {
+          (left_w, left_pane_w)
+        };
         let _ = wv.set_bounds(tauri::Rect {
-          position: LogicalPosition::new(left_w, top_inset).into(),
-          size: LogicalSize::new(stage_w, stage_h).into(),
+          position: LogicalPosition::new(bx, pane_top).into(),
+          size: LogicalSize::new(bw, pane_h).into(),
         });
         let _ = wv.show();
         entry.is_foreground = true;
@@ -398,6 +429,70 @@ impl AppManager {
     st.store.settings.same_proxy_warm_limit.clamp(1, MAX_WARM_VIEWS as i32) as usize
   }
 
+  fn reclaim_idle_background_views_locked(
+    app: &AppHandle,
+    st: &mut InnerState,
+    force_all: bool,
+  ) -> usize {
+    if !force_all && !st.store.settings.pause_background_connections {
+      return 0;
+    }
+    let now = now_ms();
+    let threshold_ms: i64 = if force_all { 0 } else { 4 * 60 * 1000 };
+    let to_evict: Vec<String> = st
+      .warm_pool
+      .iter()
+      .filter(|(acc_id, entry)| {
+        if st.active_account_id.as_deref() == Some(acc_id.as_str()) {
+          return false;
+        }
+        if st.split_secondary_account_id.as_deref() == Some(acc_id.as_str()) {
+          return false;
+        }
+        // Fork: auto-approve (Filtered/Full) accounts are never evicted —
+        // their hidden view is the watcher; evicting it would silently
+        // stop approvals until the rotation tick re-creates it.
+        if st
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.id.as_str() == acc_id.as_str())
+          .map(|a| a.auto_approve_on())
+          .unwrap_or(false)
+        {
+          return false;
+        }
+        if entry.is_foreground {
+          return false;
+        }
+        if st.busy_members.contains(&format!("muse:{acc_id}")) {
+          return false;
+        }
+        if st.syncing_account_ids.contains(*acc_id) {
+          return false;
+        }
+        if !force_all {
+          if let Some(bot) = st.account_bot_states.get(*acc_id) {
+            if bot == "working" || bot == "needs_auth" {
+              return false;
+            }
+          }
+        }
+        force_all || (now - entry.last_used_ms >= threshold_ms)
+      })
+      .map(|(k, _)| k.clone())
+      .collect();
+    let count = to_evict.len();
+    for id in to_evict {
+      if let Some(rem) = st.warm_pool.remove(&id) {
+        if let Some(wv) = app.get_webview(&rem.webview_label) {
+          let _ = wv.close();
+        }
+      }
+    }
+    count
+  }
+
   fn release_same_proxy_peers_locked(
     app: &AppHandle,
     st: &mut InnerState,
@@ -496,6 +591,7 @@ impl AppManager {
           .filter(|(k, _)| {
             k.as_str() != account_id
               && st.active_account_id.as_deref() != Some(k.as_str())
+              && st.split_secondary_account_id.as_deref() != Some(k.as_str())
               && !st.busy_members.contains(&format!("muse:{k}"))
           })
           .min_by_key(|(k, e)| {
@@ -1187,6 +1283,13 @@ impl AppManager {
         if tick % 9 == 0 {
           mgr_probe.ensure_auto_approve_views(&app_probe, true).await;
         }
+        let freed = {
+          let mut st = mgr_probe.inner.lock().await;
+          Self::reclaim_idle_background_views_locked(&app_probe, &mut st, false)
+        };
+        if freed > 0 {
+          let _ = mgr_probe.emit_snapshot(&app_probe).await;
+        }
       }
     });
 
@@ -1336,6 +1439,37 @@ impl AppManager {
         Ok(json!({ "mini": st.mini_mode }))
       }
 
+      "setSplitView" => {
+        let raw_id = arg0.as_str().unwrap_or("").trim().to_string();
+        let raw_ratio = arg1.as_f64().unwrap_or(-1.0);
+        let ensure_id: Option<String> = {
+          let mut st = self.inner.lock().await;
+          if raw_ratio > 0.0 {
+            st.split_ratio = raw_ratio.clamp(0.28, 0.72);
+          }
+          if raw_id.is_empty() {
+            st.split_secondary_account_id = None;
+            None
+          } else if st.store.accounts.iter().any(|a| a.id == raw_id)
+            && st.active_account_id.as_deref() != Some(raw_id.as_str())
+          {
+            st.split_secondary_account_id = Some(raw_id.clone());
+            Some(raw_id)
+          } else {
+            None
+          }
+        };
+        if let Some(sec_id) = ensure_id {
+          let _ = self.ensure_account_view(app, &sec_id, true).await;
+        }
+        let mut st = self.inner.lock().await;
+        Self::apply_layout_locked(app, &mut st);
+        Ok(json!({
+          "secondaryAccountId": st.split_secondary_account_id,
+          "ratio": st.split_ratio
+        }))
+      }
+
       "setActiveMuseZoom" => {
         let delta = arg0.as_f64().unwrap_or(0.0);
         let (acc_id, next_zoom) = {
@@ -1353,6 +1487,18 @@ impl AppManager {
         }
         let _ = acc_id;
         Ok(json!({ "zoomPercent": (next_zoom * 100.0).round() as i64 }))
+      }
+
+      "freeBackgroundMemory" => {
+        let (freed, warm_count) = {
+          let mut st = self.inner.lock().await;
+          let f = Self::reclaim_idle_background_views_locked(app, &mut st, true);
+          (f, st.warm_pool.len())
+        };
+        if freed > 0 {
+          let _ = self.emit_snapshot(app).await;
+        }
+        Ok(json!({ "freed": freed, "warmCount": warm_count }))
       }
 
       "scanScheduledTasks" => {
@@ -1481,6 +1627,10 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           if !st.store.accounts.iter().any(|a| a.id == id) {
             return Err("账号不存在".into());
+          }
+          let prev_active = st.active_account_id.clone();
+          if st.split_secondary_account_id.as_deref() == Some(id.as_str()) {
+            st.split_secondary_account_id = prev_active.filter(|p| p != &id);
           }
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
@@ -1627,6 +1777,9 @@ impl AppManager {
           st.store.accounts.retain(|a| a.id != id);
           for g in &mut st.store.group_chats {
             g.members.retain(|m| !(m.kind == "muse" && m.id == id));
+          }
+          if st.split_secondary_account_id.as_deref() == Some(id.as_str()) {
+            st.split_secondary_account_id = None;
           }
           if st.active_account_id.as_deref() == Some(id.as_str()) {
             st.active_account_id = st.store.accounts.first().map(|a| a.id.clone());
@@ -1992,7 +2145,7 @@ impl AppManager {
           if let Some(m) = arg0.get("mobileBaseUrl").and_then(|v| v.as_str()) {
             let trimmed = m.trim();
             st.store.settings.relay.mobile_base_url = if trimmed.is_empty() {
-              "https://lucaisgrowing.github.io/muse-switcher/mobile/".into()
+              "https://fallahibagaskara.github.io/muse-switcher/mobile/".into()
             } else {
               trimmed.to_string()
             };
@@ -2047,7 +2200,37 @@ impl AppManager {
         let js = muse_scripts::build_inject_composer_js(text, auto_sub);
         let res = Self::eval_json(&wv, &js)
           .await
-          .unwrap_or_else(|| json!({ "ok": false, "error": "注入失败" }));
+          .unwrap_or_else(|| json!({ "ok": false, "error": "Injection failed" }));
+        Ok(res)
+      }
+
+      "injectTextToAccount" => {
+        let target_id = arg0.as_str().unwrap_or("").trim().to_string();
+        let text = arg1.as_str().unwrap_or("");
+        let auto_sub = arg2.as_bool().unwrap_or(false);
+        if target_id.is_empty() {
+          return Ok(json!({ "ok": false, "error": "Missing target account ID" }));
+        }
+        let is_fg = {
+          let st = self.inner.lock().await;
+          st.active_account_id.as_deref() == Some(target_id.as_str())
+            || st.split_secondary_account_id.as_deref() == Some(target_id.as_str())
+        };
+        let _ = self.ensure_account_view(app, &target_id, is_fg).await;
+        let label_opt = {
+          let st = self.inner.lock().await;
+          st.warm_pool.get(&target_id).map(|e| e.webview_label.clone())
+        };
+        let Some(label) = label_opt else {
+          return Ok(json!({ "ok": false, "error": "Account container not ready" }));
+        };
+        let Some(wv) = app.get_webview(&label) else {
+          return Ok(json!({ "ok": false, "error": "Account view unavailable" }));
+        };
+        let js = muse_scripts::build_inject_composer_js(text, auto_sub);
+        let res = Self::eval_json(&wv, &js)
+          .await
+          .unwrap_or_else(|| json!({ "ok": false, "error": "Injection failed" }));
         Ok(res)
       }
 

@@ -26,6 +26,7 @@ import {
   wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
+import { applyEnglishDomPass, translateZhToEn } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -59,6 +60,77 @@ let capTargetAccountId = "";
 let capPasteOpen = false;
 let capPasteText = "";
 let miniMode = false;
+let splitSecondaryAccountId: string | null = null;
+let splitRatio = 0.5;
+let preSplitSidebarCollapsed: boolean | null = null;
+let splitDualSend = false;
+
+function isSplitViewActive(): boolean {
+  if (miniMode || !snapshot || !splitSecondaryAccountId) return false;
+  if (splitSecondaryAccountId === snapshot.activeAccountId) return false;
+  return snapshot.accounts.some((a) => a.id === splitSecondaryAccountId);
+}
+
+async function openSplitView(preferredSecondaryId?: string): Promise<void> {
+  if (!snapshot) return;
+  if (miniMode) {
+    showToast(bi("请先退出迷你模式再开启分屏", "Exit Mini Mode to use Split View"), false);
+    return;
+  }
+  const activeId = snapshot.activeAccountId;
+  const candidates = snapshot.accounts.filter((a) => a.id !== activeId);
+  if (candidates.length === 0) {
+    showToast(bi("至少需要 2 个账号才能开启分屏对照", "Add at least 2 accounts to use Split View"), false);
+    return;
+  }
+  const targetId =
+    preferredSecondaryId && candidates.some((a) => a.id === preferredSecondaryId)
+      ? preferredSecondaryId
+      : candidates.find((a) => snapshot!.warmAccountIds.includes(a.id))?.id || candidates[0].id;
+
+  const wasActive = isSplitViewActive();
+  splitSecondaryAccountId = targetId;
+  if (!wasActive) {
+    preSplitSidebarCollapsed = sidebarCollapsed;
+    if (!sidebarCollapsed) {
+      sidebarCollapsed = true;
+      await api.setSidebarCollapsed(true);
+    }
+  }
+  if (snapshot.activeSection !== "accounts") {
+    await api.setSection("accounts");
+  }
+  const res = await api.setSplitView(targetId, splitRatio);
+  splitSecondaryAccountId = res.secondaryAccountId || targetId;
+  if (typeof res.ratio === "number" && res.ratio > 0) splitRatio = res.ratio;
+  render();
+}
+
+async function closeSplitView(): Promise<void> {
+  if (!splitSecondaryAccountId) return;
+  splitSecondaryAccountId = null;
+  splitDualSend = false;
+  await api.setSplitView(null);
+  if (preSplitSidebarCollapsed !== null) {
+    const restore = preSplitSidebarCollapsed;
+    preSplitSidebarCollapsed = null;
+    if (sidebarCollapsed !== restore) {
+      sidebarCollapsed = restore;
+      await api.setSidebarCollapsed(restore);
+    }
+  }
+  render();
+}
+
+async function swapSplitAccounts(): Promise<void> {
+  if (!snapshot || !isSplitViewActive() || !splitSecondaryAccountId || !snapshot.activeAccountId) return;
+  const prevActive = snapshot.activeAccountId;
+  const nextActive = splitSecondaryAccountId;
+  splitSecondaryAccountId = prevActive;
+  await api.selectAccount(nextActive);
+  await api.setSplitView(prevActive, splitRatio);
+  render();
+}
 let groupIsolateMemory = (() => {
   try { return localStorage.getItem("muse_group_isolate_mem_v1") === "1"; } catch { return false; }
 })();
@@ -446,7 +518,8 @@ function esc(s: unknown): string {
 }
 
 function showToast(text: string, isError = false): void {
-  localToast = { text, isError };
+  const displayText = resolveLang(languagePref) === "en-US" ? translateZhToEn(text) : text;
+  localToast = { text: displayText, isError };
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     localToast = null;
@@ -686,6 +759,7 @@ function renderTopBar(): string {
 
       <div class="topbar-right">
         ${updateBtnHtml}
+        ${snapshot.accounts.length > 1 ? `<button class="top-icon-btn ${isSplitViewActive() ? "active" : ""}" id="btn-toggle-split-view" data-no-drag="1" title="${bi(`双号分屏对照 (${modKeyLabel()}⇧\\)`, `Split View (${modKeyLabel()}Shift+\\)`)}">${ICO.columns}</button>` : ""}
         <button class="top-icon-btn" id="btn-open-tasks-modal" data-no-drag="1" title="${t("tasksTitle", languagePref)}">${ICO.calendar}</button>
         <button class="top-icon-btn" id="btn-toggle-mini-mode" data-no-drag="1" title="${t("miniModeTitle", languagePref)}">${ICO.miniWin}</button>
         ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
@@ -870,6 +944,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ${tagPills}
           </div>
           <div class="compact-hover-ops" data-stop-prop="1">
+            <button class="icon-op ${splitSecondaryAccountId === acc.id ? "active" : ""}" data-split-open="${esc(acc.id)}" title="${bi("在右侧分屏打开", "Open in Split View")}">${ICO.columns}</button>
             <button class="icon-op ${acc.pinned ? "active" : ""}" data-pin-account="${esc(acc.id)}" title="${acc.pinned ? "Unpin account" : "Pin account"}">${ICO.pin}</button>
             <button class="icon-op" data-edit-account="${esc(acc.id)}" title="Configure account">${ICO.sliders}</button>
             <button class="icon-op danger" data-delete-account="${esc(acc.id)}" title="Delete account">${ICO.trash}</button>
@@ -923,8 +998,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   `;
 }
 
-const GITHUB_REPO_URL = "https://github.com/lucaisgrowing/muse-switcher";
-const GITHUB_ISSUE_URL = "https://github.com/lucaisgrowing/muse-switcher/issues/new";
+const GITHUB_REPO_URL = "https://github.com/fallahibagaskara/muse-switcher";
+const GITHUB_ISSUE_URL = "https://github.com/fallahibagaskara/muse-switcher/issues/new";
 
 function renderSidebarCommunityBanner(): string {
   return `
@@ -1244,7 +1319,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.7.7")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.7.9")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
@@ -1328,6 +1403,11 @@ function renderAccountsStage(): string {
       </div>
       <div class="prompt-bar">
         <span class="prompt-bar-label">${ICO.sparkles} Quick prompts</span>
+        ${
+          isSplitViewActive()
+            ? `<button class="prompt-dual-toggle ${splitDualSend ? "active" : ""}" id="btn-toggle-split-dual" title="${bi("开启后点击常用指令或 Skill 将同时填入左右两个账号", "Send prompts/skills to both split panes")}">${ICO.columns} ${splitDualSend ? bi("双号同发", "Both Panes") : bi("仅左屏", "Left Only")}</button>`
+            : ""
+        }
         <div class="prompt-pills">
           ${quickPrompts
             .map(
@@ -1342,9 +1422,56 @@ function renderAccountsStage(): string {
           ${skillOptions}
         </select>
       </div>
-      <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
-        <p>Loading the dedicated Muse session container for “${esc(acc.alias)}”…</p>
-      </div>
+      ${(() => {
+        if (!isSplitViewActive() || !splitSecondaryAccountId) {
+          return `
+            <div class="stage-empty-simple" style="opacity:0.42;pointer-events:none">
+              <p>Loading the dedicated Muse session container for “${esc(acc.alias)}”…</p>
+            </div>
+          `;
+        }
+        const secAcc = snapshot!.accounts.find((a) => a.id === splitSecondaryAccountId);
+        if (!secAcc) return "";
+        const secGrad = avatarGradientFor(secAcc.alias);
+        const secInitial = (secAcc.alias || "M").slice(0, 1).toUpperCase();
+        const pct = (Math.max(0.28, Math.min(0.72, splitRatio)) * 100).toFixed(2);
+        const otherOptions = snapshot!.accounts
+          .filter((a) => a.id !== acc.id)
+          .map(
+            (a) =>
+              `<option value="${esc(a.id)}" ${a.id === secAcc.id ? "selected" : ""}>${esc(a.alias)}</option>`
+          )
+          .join("");
+        return `
+          <div class="split-stage-shell" id="split-stage-shell">
+            <div class="split-header-bar" style="grid-template-columns:calc(${pct}% - 3px) 6px 1fr">
+              <div class="split-pane-head primary">
+                <div class="acc-avatar ${acc.avatarUrl ? "has-photo" : ""}" style="width:18px;height:18px;border-radius:5px;font-size:9.5px;${acc.avatarUrl ? "" : `background:${grad}`}">
+                  ${acc.avatarUrl ? `<img src="${esc(acc.avatarUrl)}" alt="" draggable="false" />` : esc(initial)}
+                </div>
+                <span class="split-pane-name">${esc(acc.alias)}</span>
+                <span class="split-pane-tag">${bi("左屏", "Left")}</span>
+              </div>
+              <div class="split-header-cap" data-split-drag="1" title="${bi("拖动调整左右比例 · 双击复位 50/50", "Drag to resize · Double-click to reset")}"></div>
+              <div class="split-pane-head secondary">
+                <div class="acc-avatar ${secAcc.avatarUrl ? "has-photo" : ""}" style="width:18px;height:18px;border-radius:5px;font-size:9.5px;${secAcc.avatarUrl ? "" : `background:${secGrad}`}">
+                  ${secAcc.avatarUrl ? `<img src="${esc(secAcc.avatarUrl)}" alt="" draggable="false" />` : esc(secInitial)}
+                </div>
+                <select class="split-pane-select" id="split-secondary-select" title="${bi("切换右侧分屏账号", "Switch right pane account")}">
+                  ${otherOptions}
+                </select>
+                <span class="split-pane-tag secondary">${bi("右屏", "Right")}</span>
+                <div class="spacer"></div>
+                <button class="icon-op" id="btn-split-swap" title="${bi("互换左右账号", "Swap left and right")}">${ICO.swap}</button>
+                <button class="icon-op" id="btn-split-close" title="${bi("退出分屏", "Exit Split View")}">${ICO.close}</button>
+              </div>
+            </div>
+            <div class="split-divider-track">
+              <div class="split-divider" id="split-divider" data-split-drag="1" style="left:calc(${pct}% - 3px)" title="${bi("拖动调整左右比例 · 双击复位 50/50", "Drag to resize · Double-click to reset")}"></div>
+            </div>
+          </div>
+        `;
+      })()}
     </main>
   `;
 }
@@ -1910,7 +2037,7 @@ function renderSettingsStage(): string {
                 <strong>Max prewarmed accounts on the same network</strong>
                 <small>Accounts without a dedicated proxy share the same network exit. By default, at most 2 recently used accounts are prewarmed, balancing instant switching and account safety. Accounts with a dedicated proxy are not subject to this limit.</small>
               </div>
-              <select id="set-same-proxy-limit" class="select" style="width:168px">
+              <select id="set-same-proxy-limit" class="select" style="min-width:205px">
                 ${[
                   { v: 1, label: "Only the current 1 (safest)" },
                   { v: 2, label: "At most 2 (recommended)" },
@@ -1928,9 +2055,16 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>Silently hibernate background accounts (reduces same-IP risk controls)</strong>
-                <small>After switching away, automatically pauses hidden accounts' background connections and heartbeat requests to reduce concurrent activity on the same network and save memory and battery; resumes seamlessly when you switch back.</small>
+                <small>After switching away, automatically pauses hidden accounts' background connections and heartbeat requests, and unloads idle hidden WebViews after 4 minutes to save memory and battery; resumes seamlessly when you switch back. Accounts with auto-approve on stay loaded so their watcher keeps running.</small>
               </div>
               <input type="checkbox" class="switch" id="set-pause-bg-conns" ${st.pauseBackgroundConnections !== false ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>Free background memory now</strong>
+                <small>Immediately unloads hidden background WebView processes to reclaim RAM (login sessions and cookies stay saved on disk). Accounts with auto-approve on are kept running so their watcher never stops.</small>
+              </div>
+              <button class="btn sm" id="btn-free-bg-memory">${ICO.zap} Free RAM</button>
             </div>
             <div class="toggle-row">
               <div>
@@ -2051,7 +2185,7 @@ function renderModal(): string {
       relayUrl: "",
       roomId: "",
       e2eeKey: "",
-      mobileBaseUrl: "https://lucaisgrowing.github.io/muse-switcher/mobile/",
+      mobileBaseUrl: "https://fallahibagaskara.github.io/muse-switcher/mobile/",
     };
     const st = snapshot.relayState;
     const lanUrls = st?.lanUrls || [];
@@ -2149,7 +2283,7 @@ function renderModal(): string {
                 </div>
                 <div class="hint-text">
                   Free self-hosted (100,000 free requests per day — paste https:// or wss:// directly):
-                  <a href="#" data-open-url="https://github.com/lucaisgrowing/muse-switcher/tree/main/relay-worker">See the 1-minute deploy guide</a>
+                  <a href="#" data-open-url="https://github.com/fallahibagaskara/muse-switcher/tree/main/relay-worker">See the 1-minute deploy guide</a>
                 </div>
               </div>
 
@@ -3094,6 +3228,11 @@ function render(): void {
     ${renderModal()}
   `;
   modalNeedsAnim = false;
+  const resolvedLang = resolveLang(languagePref);
+  document.documentElement.lang = resolvedLang;
+  if (resolvedLang === "en-US") {
+    applyEnglishDomPass(root);
+  }
 
   bindEvents();
 
@@ -3226,6 +3365,90 @@ function bindEvents(): void {
     void api.setModalOpen(true);
     render();
   };
+
+  document.getElementById("btn-toggle-split-view")?.addEventListener("click", () => {
+    if (isSplitViewActive()) void closeSplitView();
+    else void openSplitView();
+  });
+  document.getElementById("btn-split-swap")?.addEventListener("click", () => {
+    void swapSplitAccounts();
+  });
+  document.getElementById("btn-split-close")?.addEventListener("click", () => {
+    void closeSplitView();
+  });
+  document.getElementById("btn-toggle-split-dual")?.addEventListener("click", () => {
+    splitDualSend = !splitDualSend;
+    render();
+  });
+  document.getElementById("split-secondary-select")?.addEventListener("change", (e) => {
+    const nextId = (e.target as HTMLSelectElement).value;
+    if (nextId) void openSplitView(nextId);
+  });
+  document.querySelectorAll<HTMLElement>("[data-split-open]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const targetId = el.dataset.splitOpen;
+      if (!targetId) return;
+      if (splitSecondaryAccountId === targetId && isSplitViewActive()) {
+        void closeSplitView();
+      } else {
+        void openSplitView(targetId);
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>("[data-split-drag]").forEach((handle) => {
+    handle.ondblclick = () => {
+      if (!splitSecondaryAccountId) return;
+      splitRatio = 0.5;
+      void api.setSplitView(splitSecondaryAccountId, 0.5).then(() => render());
+    };
+    handle.onpointerdown = (ev: PointerEvent) => {
+      const shell = document.getElementById("split-stage-shell");
+      if (!shell || !splitSecondaryAccountId) return;
+      ev.preventDefault();
+      handle.setPointerCapture?.(ev.pointerId);
+      const dividerEl = document.getElementById("split-divider");
+      const headerEl = shell.querySelector<HTMLElement>(".split-header-bar");
+      dividerEl?.classList.add("dragging");
+      const rect = shell.getBoundingClientRect();
+      let rafId = 0;
+      let latestRatio = splitRatio;
+
+      const applyRatio = (clientX: number) => {
+        if (rect.width <= 120) return;
+        latestRatio = Math.max(0.28, Math.min(0.72, (clientX - rect.left) / rect.width));
+        splitRatio = latestRatio;
+        const pct = (latestRatio * 100).toFixed(2);
+        if (dividerEl) dividerEl.style.left = `calc(${pct}% - 3px)`;
+        if (headerEl) headerEl.style.gridTemplateColumns = `calc(${pct}% - 3px) 6px 1fr`;
+        if (!rafId && splitSecondaryAccountId) {
+          const secId = splitSecondaryAccountId;
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            void api.setSplitView(secId, latestRatio);
+          });
+        }
+      };
+
+      const onMove = (me: PointerEvent) => applyRatio(me.clientX);
+      const onUp = () => {
+        dividerEl?.classList.remove("dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (splitSecondaryAccountId) {
+          void api.setSplitView(splitSecondaryAccountId, latestRatio);
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    };
+  });
 
   document.getElementById("btn-open-tasks-modal")?.addEventListener("click", () => {
     void openTasksModal();
@@ -3453,6 +3676,11 @@ function bindEvents(): void {
     el.onclick = () => {
       void runAction(() => api.selectAccount(accId));
     };
+    el.addEventListener("contextmenu", (e) => {
+      if (!snapshot || accId === snapshot.activeAccountId || snapshot.accounts.length < 2) return;
+      e.preventDefault();
+      void openSplitView(accId);
+    });
     el.addEventListener("dragstart", (e) => {
       draggedAccountId = accId;
       el.classList.add("dragging");
@@ -3571,6 +3799,18 @@ function bindEvents(): void {
       const qp = (snapshot?.quickPrompts || []).find((p) => p.id === el.dataset.runPrompt);
       if (!qp) return;
       const autoSend = (e as MouseEvent).shiftKey;
+      if (isSplitViewActive() && splitDualSend && snapshot?.activeAccountId && splitSecondaryAccountId) {
+        const leftId = snapshot.activeAccountId;
+        const rightId = splitSecondaryAccountId;
+        void runAction(async () => {
+          const [r1, r2] = await Promise.all([
+            api.injectTextToAccount(leftId, qp.content, autoSend),
+            api.injectTextToAccount(rightId, qp.content, autoSend),
+          ]);
+          if (!r1.ok && !r2.ok) throw new Error(r1.error || r2.error || bi("注入失败", "Injection failed"));
+        }, autoSend ? bi(`已向左右双号发送「${qp.label}」`, `Sent "${qp.label}" to both split panes`) : bi(`已将「${qp.label}」同步填入左右双号`, `Inserted "${qp.label}" into both split panes`));
+        return;
+      }
       void runAction(async () => {
         const res = await api.injectTextToActiveMuse(qp.content, autoSend);
         if (!res.ok) throw new Error(res.error || "Injection failed");
@@ -3594,6 +3834,18 @@ function bindEvents(): void {
     const sk = snapshot?.skills.find((s) => s.id === sel.value);
     sel.value = "";
     if (!sk) return;
+    if (isSplitViewActive() && splitDualSend && snapshot?.activeAccountId && splitSecondaryAccountId) {
+      const leftId = snapshot.activeAccountId;
+      const rightId = splitSecondaryAccountId;
+      void runAction(async () => {
+        const [r1, r2] = await Promise.all([
+          api.injectTextToAccount(leftId, sk.content, false),
+          api.injectTextToAccount(rightId, sk.content, false),
+        ]);
+        if (!r1.ok && !r2.ok) throw new Error(r1.error || r2.error || bi("注入失败", "Injection failed"));
+      }, bi(`已将技能「${sk.name}」同步填入左右双号`, `Inserted skill "${sk.name}" into both split panes`));
+      return;
+    }
     void runAction(async () => {
       const res = await api.injectTextToActiveMuse(sk.content, false);
       if (!res.ok) throw new Error(res.error || "Injection failed");
@@ -4082,6 +4334,16 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ pauseBackgroundConnections: (e.target as HTMLInputElement).checked })
     );
+  });
+  document.getElementById("btn-free-bg-memory")?.addEventListener("click", () => {
+    void runAction(async () => {
+      const res = await api.freeBackgroundMemory();
+      showToast(
+        res.freed > 0
+          ? bi(`已释放 ${res.freed} 个后台容器内存`, `Freed ${res.freed} background WebView(s)`)
+          : bi("暂无可释放的后台容器", "No idle background WebViews to free")
+      );
+    });
   });
   document.getElementById("set-desktop-notify")?.addEventListener("change", (e) => {
     void runAction(() =>
@@ -4630,9 +4892,14 @@ function setupNativeWindowInteractions(): void {
       void api.setActiveMuseZoom(0).then((r) => showToast(`${bi("页面缩放", "Zoom")}: ${r.zoomPercent}%`));
       return;
     }
-    if (e.key === "\\") {
+    if (e.key === "\\" || e.key === "|") {
       e.preventDefault();
-      void toggleSidebar();
+      if (e.shiftKey) {
+        if (isSplitViewActive()) void closeSplitView();
+        else void openSplitView();
+      } else {
+        void toggleSidebar();
+      }
       return;
     }
     if (isWinPlatform() && snapshot && snapshot.accounts.length > 0 && !modal) {
@@ -4727,6 +4994,15 @@ function patchDownloadProgressInPlace(next: ManagerSnapshot): boolean {
 async function init(): Promise<void> {
   setupNativeWindowInteractions();
   api.onSnapshot((next) => {
+    const prevActiveId = snapshot?.activeAccountId ?? null;
+    if (splitSecondaryAccountId) {
+      if (!next.accounts.some((a) => a.id === splitSecondaryAccountId)) {
+        splitSecondaryAccountId = null;
+        splitDualSend = false;
+      } else if (splitSecondaryAccountId === next.activeAccountId) {
+        splitSecondaryAccountId = prevActiveId && prevActiveId !== next.activeAccountId ? prevActiveId : null;
+      }
+    }
     document.documentElement.dataset.platform = next.platform || "darwin";
     if (patchUpdateProgressInPlace(next) || patchDownloadProgressInPlace(next)) {
       snapshot = next;

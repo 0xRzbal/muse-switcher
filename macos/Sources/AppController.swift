@@ -7,6 +7,8 @@ import WebKit
 private let SIDEBAR_WIDTH: CGFloat = 284
 private let TOP_BAR_HEIGHT: CGFloat = 44
 private let ACCOUNT_SUBBAR_HEIGHT: CGFloat = 78 // 44px main subbar + 34px quick-prompt bar
+private let SPLIT_HEADER_HEIGHT: CGFloat = 32
+private let SPLIT_DIVIDER_WIDTH: CGFloat = 6
 private let MAX_WARM_VIEWS = 8
 
 @MainActor
@@ -470,6 +472,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var sidebarCollapsed: Bool = false
   private var miniMode: Bool = false
   private var preMiniFrame: NSRect?
+  private var splitSecondaryAccountId: String? = nil
+  private var splitRatio: CGFloat = 0.5
   private var notice: String?
   private var updateState: UpdateState = UpdateState.initial(
     currentVersion: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
@@ -852,31 +856,55 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       ctx.setAllowsAntialiasing(true)
       ctx.setShouldAntialias(true)
 
-      // Crisp optical-tuned handwritten Muse cursive 'm' for 18pt Retina menu bar (SF Symbols Medium weight)
-      let box = CGRect(x: 1.6, y: 3.8, width: 14.8, height: 10.4)
+      // Option A: Stacked multi-account card silhouette with the official Muse cursive 'm' cut out of the front card.
+      // 1) Back card peeking out top-right (AppKit bottom-left origin: high x, high y)
+      let backPath = CGMutablePath()
+      backPath.move(to: CGPoint(x: 5.8, y: 15.8))
+      backPath.addLine(to: CGPoint(x: 13.8, y: 15.8))
+      backPath.addArc(
+        tangent1End: CGPoint(x: 16.4, y: 15.8),
+        tangent2End: CGPoint(x: 16.4, y: 13.2),
+        radius: 2.5
+      )
+      backPath.addLine(to: CGPoint(x: 16.4, y: 5.8))
+      ctx.addPath(backPath)
+      ctx.setStrokeColor(NSColor.black.cgColor)
+      ctx.setLineWidth(1.45)
+      ctx.setLineCap(.round)
+      ctx.setLineJoin(.round)
+      ctx.strokePath()
+
+      // 2) Solid rounded front card
+      let cardRect = CGRect(x: 1.5, y: 1.7, width: 12.2, height: 11.8)
+      let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 2.8, cornerHeight: 2.8, transform: nil)
+      ctx.addPath(cardPath)
+      ctx.setFillColor(NSColor.black.cgColor)
+      ctx.fillPath()
+
+      // 3) Knock out the official Muse cursive 'm' inside the front card
+      let box = CGRect(x: 2.85, y: 4.15, width: 9.5, height: 6.9)
       func pt(_ nx: CGFloat, _ ny: CGFloat) -> CGPoint {
         CGPoint(x: box.minX + nx * box.width, y: box.maxY - ny * box.height)
       }
 
-      let path = CGMutablePath()
-      path.move(to: pt(0.03, 0.42))
-      // Arch 1
-      path.addCurve(to: pt(0.22, 0.12), control1: pt(0.08, 0.25), control2: pt(0.16, 0.12))
-      path.addCurve(to: pt(0.16, 0.86), control1: pt(0.26, 0.12), control2: pt(0.17, 0.62))
-      // Arch 2 (generous counter spacing so stems stay razor-sharp at 18pt)
-      path.addCurve(to: pt(0.51, 0.17), control1: pt(0.22, 0.66), control2: pt(0.41, 0.17))
-      path.addCurve(to: pt(0.45, 0.86), control1: pt(0.56, 0.17), control2: pt(0.46, 0.64))
-      // Arch 3 + crisp upward tail
-      path.addCurve(to: pt(0.79, 0.26), control1: pt(0.51, 0.66), control2: pt(0.70, 0.26))
-      path.addCurve(to: pt(0.75, 0.84), control1: pt(0.84, 0.26), control2: pt(0.73, 0.68))
-      path.addCurve(to: pt(0.97, 0.56), control1: pt(0.78, 0.90), control2: pt(0.90, 0.72))
+      let mPath = CGMutablePath()
+      mPath.move(to: pt(0.03, 0.42))
+      mPath.addCurve(to: pt(0.22, 0.12), control1: pt(0.08, 0.25), control2: pt(0.16, 0.12))
+      mPath.addCurve(to: pt(0.16, 0.86), control1: pt(0.26, 0.12), control2: pt(0.17, 0.62))
+      mPath.addCurve(to: pt(0.51, 0.17), control1: pt(0.22, 0.66), control2: pt(0.41, 0.17))
+      mPath.addCurve(to: pt(0.45, 0.86), control1: pt(0.56, 0.17), control2: pt(0.46, 0.64))
+      mPath.addCurve(to: pt(0.79, 0.26), control1: pt(0.51, 0.66), control2: pt(0.70, 0.26))
+      mPath.addCurve(to: pt(0.75, 0.84), control1: pt(0.84, 0.26), control2: pt(0.73, 0.68))
+      mPath.addCurve(to: pt(0.97, 0.56), control1: pt(0.78, 0.90), control2: pt(0.90, 0.72))
 
-      ctx.addPath(path)
-      ctx.setStrokeColor(NSColor.black.cgColor)
-      ctx.setLineWidth(1.65)
+      ctx.saveGState()
+      ctx.setBlendMode(.clear)
+      ctx.addPath(mPath)
+      ctx.setLineWidth(1.38)
       ctx.setLineCap(.round)
       ctx.setLineJoin(.round)
       ctx.strokePath()
+      ctx.restoreGState()
       return true
     }
     img.isTemplate = true
@@ -1249,15 +1277,43 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  private var isSplitActive: Bool {
+    guard !miniMode,
+          let secId = splitSecondaryAccountId,
+          secId != activeAccountId,
+          store.accounts.contains(where: { $0.id == secId }) else {
+      return false
+    }
+    return true
+  }
+
   func layoutWebViews() {
     guard containerView != nil, uiWebView != nil else { return }
     let showStage = activeSection == "accounts" && !modalOpen && activeAccountId != nil
-    let visibleFrame = currentStageFrame()
+    let baseFrame = currentStageFrame()
+    let splitActive = showStage && isSplitActive
+
+    let leftFrame: NSRect
+    let rightFrame: NSRect
+    if splitActive {
+      let paneH = max(160, baseFrame.height - SPLIT_HEADER_HEIGHT)
+      let usableW = max(240, baseFrame.width - SPLIT_DIVIDER_WIDTH)
+      let leftW = round(usableW * splitRatio)
+      let rightW = max(120, usableW - leftW)
+      leftFrame = NSRect(x: baseFrame.minX, y: 0, width: leftW, height: paneH)
+      rightFrame = NSRect(x: baseFrame.minX + leftW + SPLIT_DIVIDER_WIDTH, y: 0, width: rightW, height: paneH)
+    } else {
+      leftFrame = baseFrame
+      rightFrame = baseFrame
+    }
 
     for (accId, entry) in warmPool {
-      let shouldShow = showStage && accId == activeAccountId
-      if entry.webView.frame != visibleFrame {
-        entry.webView.frame = visibleFrame
+      let isPrimary = showStage && accId == activeAccountId
+      let isSecondary = splitActive && accId == splitSecondaryAccountId
+      let shouldShow = isPrimary || isSecondary
+      let targetFrame = isSecondary ? rightFrame : leftFrame
+      if entry.webView.frame != targetFrame {
+        entry.webView.frame = targetFrame
       }
       let becameForeground = shouldShow && !entry.isForeground
       let becameBackground = !shouldShow && entry.isForeground
@@ -1438,7 +1494,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     releaseSameProxyPeers(for: acc, reservingNewSlot: true)
     if warmPool.count >= MAX_WARM_VIEWS {
       if let oldest = warmPool.values
-        .filter({ $0.accountId != accountId && $0.accountId != activeAccountId && !busyMembers.contains("muse:\($0.accountId)") })
+        .filter({ $0.accountId != accountId && $0.accountId != activeAccountId && $0.accountId != splitSecondaryAccountId && !busyMembers.contains("muse:\($0.accountId)") })
         .min(by: { (isAutoApproveOn($0.accountId) ? 1 : 0, $0.lastUsedMs) < (isAutoApproveOn($1.accountId) ? 1 : 0, $1.lastUsedMs) }) {
         removeWarmEntry(oldest.accountId)
       }
@@ -1483,10 +1539,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return count >= limit
   }
 
-  /// Gently prewarms authenticated cold accounts into `warmPool` (hidden, media suspended, real viewport frame)
-  /// so switching between accounts takes <50ms with zero page reload.
+  /// Gently prewarms authenticated cold accounts into `warmPool` only when background hibernation is disabled
+  /// (when `pauseBackgroundConnections` is on, accounts load on-demand to keep RAM footprint low).
   private func prewarmEligibleColdAccounts() async {
     guard !prewarmInflight && !isQuitting else { return }
+    guard !store.settings.pauseBackgroundConnections else { return }
     prewarmInflight = true
     defer { prewarmInflight = false }
 
@@ -1534,6 +1591,39 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       _ = try? await ensureAccountView(next.id, foreground: false)
     }
     layoutWebViews()
+  }
+
+  /// Evicts idle background WKWebViews to release OS WebContent RAM while keeping cookies/session persisted on disk.
+  @discardableResult
+  private func reclaimIdleBackgroundViews(forceAll: Bool = false) -> Int {
+    if !forceAll && !store.settings.pauseBackgroundConnections { return 0 }
+    let now = nowMs()
+    let idleThresholdMs: Int64 = forceAll ? 0 : 4 * 60 * 1000
+    var toEvict: [String] = []
+    for (accId, entry) in warmPool {
+      if accId == activeAccountId || accId == splitSecondaryAccountId { continue }
+      // Fork: auto-approve (Filtered/Full) accounts are never evicted —
+      // their hidden view is the watcher; evicting it would silently
+      // stop approvals until the rotation tick re-creates it.
+      if isAutoApproveOn(accId) { continue }
+      if entry.isForeground { continue }
+      if busyMembers.contains("muse:\(accId)") { continue }
+      if (relayActiveUntilMs[accId] ?? 0) > now { continue }
+      if syncingAccountIds.contains(accId) { continue }
+      let bot = accountBotStates[accId] ?? "idle"
+      if !forceAll && (bot == "working" || bot == "needs_auth") { continue }
+      if forceAll || (now - entry.lastUsedMs >= idleThresholdMs) {
+        toEvict.append(accId)
+      }
+    }
+    for id in toEvict {
+      removeWarmEntry(id)
+    }
+    if !toEvict.isEmpty {
+      layoutWebViews()
+      emitSnapshot()
+    }
+    return toEvict.count
   }
 
   func syncPluginsToView(_ entry: WarmMuseView) async {
@@ -2032,6 +2122,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         if self.probeTickCount % 9 == 0 {
           await self.ensureAutoApproveViews(forceRotate: true)
         }
+        self.reclaimIdleBackgroundViews(forceAll: false)
       }
     }
     restartSilentSyncTimer()
@@ -2116,6 +2207,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func selectAccount(_ accountId: String) async throws -> ManagerSnapshot {
     guard let acc = store.accounts.first(where: { $0.id == accountId }) else { throw AppError("Account not found") }
+    let prevActive = activeAccountId
+    if splitSecondaryAccountId == accountId {
+      splitSecondaryAccountId = (prevActive != nil && prevActive != accountId) ? prevActive : nil
+    }
     activeAccountId = accountId
     store.lastActiveAccountId = accountId
     activeSection = "accounts"
@@ -2238,6 +2333,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       return ["mini": miniMode]
 
+    case "setSplitView":
+      let rawId = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawRatio = (args.count > 1 ? (args[1] as? NSNumber)?.doubleValue : nil) ?? -1
+      if rawRatio > 0 {
+        splitRatio = CGFloat(max(0.28, min(0.72, rawRatio)))
+      }
+      if rawId.isEmpty {
+        splitSecondaryAccountId = nil
+      } else if store.accounts.contains(where: { $0.id == rawId }), rawId != activeAccountId {
+        splitSecondaryAccountId = rawId
+        _ = try? await ensureAccountView(rawId, foreground: true)
+      }
+      layoutWebViews()
+      return [
+        "secondaryAccountId": splitSecondaryAccountId as Any,
+        "ratio": Double(splitRatio),
+      ]
+
     case "setActiveMuseZoom":
       let delta = (args.first as? NSNumber)?.doubleValue ?? 0
       guard let id = activeAccountId, let entry = warmPool[id] else {
@@ -2246,6 +2359,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let nextZoom: CGFloat = delta == 0 ? 1.0 : max(0.6, min(1.8, entry.webView.pageZoom + CGFloat(delta)))
       entry.webView.pageZoom = nextZoom
       return ["zoomPercent": Int(round(nextZoom * 100))]
+
+    case "freeBackgroundMemory":
+      let freed = reclaimIdleBackgroundViews(forceAll: true)
+      return ["freed": freed, "warmCount": warmPool.count]
 
     case "scanScheduledTasks":
       var results: [[String: Any]] = []
@@ -2383,7 +2500,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
       } else if needsRecreate, let old = warmPool.removeValue(forKey: id) {
         old.webView.removeFromSuperview()
-        if activeAccountId == id {
+        if activeAccountId == id || splitSecondaryAccountId == id {
           _ = try await ensureAccountView(id, foreground: true)
         } else if store.accounts[idx].autoApproveOn {
           _ = try? await ensureAccountView(id, foreground: false)
@@ -2413,6 +2530,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.groupChats[i].members.removeAll { $0 == key }
         store.groupChats[i].memberRoles.removeAll { $0.member == key }
         store.groupChats[i].threadBindings.removeAll { $0.member == key }
+      }
+      if splitSecondaryAccountId == id {
+        splitSecondaryAccountId = nil
       }
       if activeAccountId == id {
         activeAccountId = store.accounts.first?.id
@@ -2689,7 +2809,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if let mBase = p["mobileBaseUrl"] as? String {
         let trimmed = mBase.trimmingCharacters(in: .whitespacesAndNewlines)
-        store.settings.relay.mobileBaseUrl = trimmed.isEmpty ? "https://lucaisgrowing.github.io/muse-switcher/mobile/" : trimmed
+        store.settings.relay.mobileBaseUrl = trimmed.isEmpty ? "https://fallahibagaskara.github.io/muse-switcher/mobile/" : trimmed
       }
       relayService?.applyConfig(store.settings.relay)
       notice = store.settings.relay.enabled ? "Phone Link (Muse Relay) enabled" : "Phone Link disabled"
@@ -2712,6 +2832,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let text = (args.first as? String) ?? ""
       let autoSub = (args.count > 1 ? args[1] as? Bool : nil) ?? false
       let entry = try await ensureAccountView(id, foreground: true)
+      let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"Injection failed\"}"
+      return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
+
+    case "injectTextToAccount":
+      let id = ((args.first as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !id.isEmpty, store.accounts.contains(where: { $0.id == id }) else {
+        return ["ok": false, "error": "Account not found"]
+      }
+      let text = (args.count > 1 ? args[1] as? String : nil) ?? ""
+      let autoSub = (args.count > 2 ? args[2] as? Bool : nil) ?? false
+      let isFg = id == activeAccountId || id == splitSecondaryAccountId
+      let entry = try await ensureAccountView(id, foreground: isFg)
       let raw = (try? await entry.webView.evaluateJavaScript(MuseScripts.buildInjectComposerJs(text: text, autoSubmit: autoSub))) as? String ?? "{\"ok\":false,\"error\":\"Injection failed\"}"
       return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? ["ok": false]
 
