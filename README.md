@@ -102,10 +102,14 @@ to its authors.
 ### New in v1.7.6
 
 - **Per-account auto-approve (all four platforms)** — opt-in per account
-  (default off); payment, send, delete, password, and "Always allow"
-  approval cards always stay manual. On Android it can keep running in the
-  background via a foreground service; on iOS a keep-screen-awake toggle
-  covers the same need.
+  (default off), watched without opening the account's chat. Two modes:
+  **Filtered** clicks ordinary tool approvals including publish/upload
+  tasks, while payment, password/credential, pure-delete, and
+  send-to-people cards stay manual; **Full** allows every standard
+  approval card, only if you explicitly choose it. "Always allow" is
+  never auto-clicked in either mode. On Android it can keep running in
+  the background via a foreground service; on iOS a keep-screen-awake
+  toggle covers the same need.
 - **Per-account proxy on iOS & Android** and **media downloads** that land
   in Photos / the gallery instead of a dead tab.
 - **Merged from upstream v1.7.4 + v1.7.5** (desktop): cross-account
