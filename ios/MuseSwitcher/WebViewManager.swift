@@ -98,7 +98,7 @@ final class WebViewManager: ObservableObject {
     private func addToPhotos(fileURL: URL, kind: WebViewNavigationHandler.MediaKind) {
         let name = fileURL.lastPathComponent
         PHPhotoLibrary.shared().performChanges({
-            let request = PHAssetCreationRequest.creationRequestForAsset()
+            let request = PHAssetCreationRequest.forAsset()
             request.addResource(
                 with: kind == .video ? .video : .photo,
                 fileURL: fileURL,
