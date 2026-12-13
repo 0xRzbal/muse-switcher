@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import Photos
 import UIKit
 import WebKit
 import os
@@ -58,9 +60,60 @@ final class WebViewManager: ObservableObject {
     func downloadDidProgress(name: String, fraction: Double) {
         downloadMessage = "Downloading \(name)… \(Int(fraction * 100))%"
     }
+    /// A finished download is already in Documents (Files) — that copy
+    /// is the fallback and is never removed here. Images/videos are
+    /// ALSO added to Photos, which is where the user looks for them;
+    /// a denied Photos permission or a format Photos refuses leaves
+    /// the Files copy plus the banner's Share button (Share → Save
+    /// Image/Video) and says so, instead of failing silently. The
+    /// add-only authorization needs NSPhotoLibraryAddUsageDescription
+    /// in Info.plist: without it iOS kills the app the moment Photos
+    /// is touched, which is exactly what WebKit's own long-press
+    /// "Save to Photos" did before that key existed.
     func downloadDidFinish(fileURL: URL) {
         downloadedFileURL = fileURL
-        downloadMessage = "Saved \(fileURL.lastPathComponent) — in Files › On My iPhone › Muse Switcher"
+        let name = fileURL.lastPathComponent
+        guard let kind = WebViewNavigationHandler.mediaKind(
+            forExtension: fileURL.pathExtension) else {
+            downloadMessage = "Saved \(name) — in Files › On My iPhone › Muse Switcher"
+            return
+        }
+        downloadMessage = "Saved \(name) — adding to Photos…"
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            Task { @MainActor in
+                // A newer download (or a dismiss) owns the banner now.
+                guard self.downloadedFileURL == fileURL else { return }
+                switch status {
+                case .authorized, .limited:
+                    self.addToPhotos(fileURL: fileURL, kind: kind)
+                case .denied, .restricted:
+                    self.downloadMessage = "Saved \(name) in Files › On My iPhone › Muse Switcher — Photos access is off, so it was not added to Photos. Use Share, or turn on Photos access in Settings."
+                default:
+                    self.downloadMessage = "Saved \(name) in Files › On My iPhone › Muse Switcher — could not add it to Photos. Use Share to save it manually."
+                }
+            }
+        }
+    }
+
+    private func addToPhotos(fileURL: URL, kind: WebViewNavigationHandler.MediaKind) {
+        let name = fileURL.lastPathComponent
+        PHPhotoLibrary.shared().performChanges({
+            let request = PHAssetCreationRequest.creationRequestForAsset()
+            request.addResource(
+                with: kind == .video ? .video : .photo,
+                fileURL: fileURL,
+                options: nil)
+        }) { success, error in
+            Task { @MainActor in
+                guard self.downloadedFileURL == fileURL else { return }
+                if success {
+                    self.downloadMessage = "Saved \(name) to Photos — also in Files › On My iPhone › Muse Switcher"
+                } else {
+                    let reason = error?.localizedDescription ?? "Photos refused this file"
+                    self.downloadMessage = "Saved \(name) in Files › On My iPhone › Muse Switcher — not added to Photos (\(reason)). Use Share to save it manually."
+                }
+            }
+        }
     }
     func downloadDidFail(name: String, error: Error) {
         downloadedFileURL = nil
@@ -80,6 +133,79 @@ final class WebViewManager: ObservableObject {
     /// mirror lives. Weak: the store owns the app's lifetime, not us.
     func attach(store: AccountStore) {
         accountStore = store
+    }
+
+    // MARK: - Per-account proxy
+
+    /// The account's proxy as WebKit wants it: empty (direct, system
+    /// settings) unless the account has an active, well-formed proxy.
+    /// The password comes from the Keychain at apply time and is
+    /// handed to ProxyConfiguration via applyCredential — it is never
+    /// embedded in a URL or written to disk by this app.
+    static func proxyConfigurations(for account: MuseAccount) -> [ProxyConfiguration] {
+        guard let settings = account.proxy, settings.isActive else { return [] }
+        let password = settings.username == nil
+            ? nil : ProxyKeychain.load(accountID: account.id)
+        guard let configuration = makeProxyConfiguration(settings: settings, password: password)
+        else { return [] }
+        return [configuration]
+    }
+
+    /// Builds one ProxyConfiguration from settings + password, or nil
+    /// when the port cannot be represented (validation already keeps
+    /// it in 1...65535, so nil here means hand-edited data).
+    static func makeProxyConfiguration(
+        settings: AccountProxySettings,
+        password: String?
+    ) -> ProxyConfiguration? {
+        guard (1...65535).contains(settings.port),
+              let port = NWEndpoint.Port(rawValue: UInt16(settings.port)) else {
+            return nil
+        }
+        let endpoint = NWEndpoint.hostPort(
+            host: NWEndpoint.Host(settings.host), port: port)
+        var configuration: ProxyConfiguration
+        switch settings.type {
+        case .socks5:
+            configuration = ProxyConfiguration(socksv5Proxy: endpoint)
+        case .http:
+            // tlsOptions nil = plain HTTP CONNECT to the proxy; the
+            // TLS to muse.ai is built inside that tunnel.
+            configuration = ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: nil)
+        }
+        if let username = settings.username, let password {
+            configuration.applyCredential(username: username, password: password)
+        }
+        return configuration
+    }
+
+    /// Desktop-parity "Test connection": one HEAD request to muse.ai
+    /// through the entered proxy (not the saved one), so the form can
+    /// prove the endpoint + credentials before saving. URLSession
+    /// with the same ProxyConfiguration the web view will use.
+    static func testProxy(settings: AccountProxySettings, password: String?) async -> String {
+        guard let configuration = makeProxyConfiguration(settings: settings, password: password)
+        else {
+            return "Proxy unavailable (the host or port is not usable)"
+        }
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.proxyConfigurations = [configuration]
+        sessionConfiguration.timeoutIntervalForRequest = 8
+        sessionConfiguration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: sessionConfiguration)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: museURL)
+        request.httpMethod = "HEAD"
+        let start = Date()
+        do {
+            let (_, response) = try await session.data(for: request)
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 200
+            return "Proxy reachable · \(ms) ms (HTTP \(code))"
+        } catch {
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            return "Proxy unavailable (\(error.localizedDescription), took \(ms) ms)"
+        }
     }
 
     // MARK: - Web views
@@ -104,7 +230,18 @@ final class WebViewManager: ObservableObject {
             return existing
         }
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: account.id)
+        let dataStore = WKWebsiteDataStore(forIdentifier: account.id)
+        // Per-account proxy (desktop parity): set on THIS account's
+        // data store before the web view exists or loads anything, so
+        // the first request — sign-in included — already leaves via
+        // the account's own exit IP. Login popups reuse the opener's
+        // data store object (makePopup), so they inherit the proxy;
+        // group-chat members each have their own store, so concurrent
+        // turns keep separate routes. allowFailover stays at its
+        // default false: a dead proxy fails the load instead of
+        // silently falling back to the phone's real IP.
+        dataStore.proxyConfigurations = Self.proxyConfigurations(for: account)
+        config.websiteDataStore = dataStore
         // Ask for the desktop site, not the mobile one.
         config.defaultWebpagePreferences.preferredContentMode = .desktop
         config.allowsInlineMediaPlayback = true
@@ -112,6 +249,16 @@ final class WebViewManager: ObservableObject {
             source: QuotaService.userScriptSource,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
+        ))
+        // Auto-approve watcher with THIS account's opt-in baked in. The
+        // script itself refuses non-muse.ai pages; toggling the setting
+        // later flips the flag live (applyAutoApprove) and every
+        // navigation finish re-applies the stored value, so a stale
+        // baked-in value can never outlive a toggle.
+        config.userContentController.addUserScript(WKUserScript(
+            source: AutoApproveScript.source(enabled: account.autoApprove),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
         ))
 
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -128,6 +275,43 @@ final class WebViewManager: ObservableObject {
 
         prepareCookies(for: account, in: webView)
         return webView
+    }
+
+    /// Flips the auto-approve flag in the account's live page. No-op if
+    /// the page is not alive; the next load picks up the stored value.
+    func applyAutoApprove(accountID: UUID, enabled: Bool) {
+        guard let webView = webViews[accountID] else { return }
+        webView.evaluateJavaScript(
+            "window.__museAutoApprove = \(enabled ? "true" : "false");",
+            completionHandler: nil)
+    }
+
+    /// Drains the page-side auto-approve click queue into the audit log.
+    /// Entries carry time + button label only; the account is added here.
+    func drainAutoApproveLog(accountID: UUID) {
+        guard let webView = webViews[accountID],
+              let store = accountStore,
+              let account = store.accounts.first(where: { $0.id == accountID }),
+              account.autoApprove else { return }
+        let js = "JSON.stringify((typeof window.__museAutoApproveDrainLog === 'function') ? window.__museAutoApproveDrainLog() : [])"
+        webView.evaluateJavaScript(js) { result, _ in
+            Task { @MainActor in
+                guard let raw = result as? String,
+                      let data = raw.data(using: .utf8),
+                      let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
+                      !items.isEmpty else { return }
+                let entries = items.map { item -> AutoApproveLogEntry in
+                    let atMs = (item["at"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970 * 1000
+                    let label = String(((item["label"] as? String) ?? "Allow").prefix(32))
+                    return AutoApproveLogEntry(
+                        accountID: accountID,
+                        accountName: account.name,
+                        at: Date(timeIntervalSince1970: atMs / 1000),
+                        label: label)
+                }
+                store.appendAutoApproveLog(entries)
+            }
+        }
     }
 
     /// The account's web view if one is already alive; never creates one.
@@ -187,6 +371,7 @@ final class WebViewManager: ObservableObject {
     func purgeAccountData(for accountID: UUID) {
         discardWebView(for: accountID)
         let store = WKWebsiteDataStore(forIdentifier: accountID)
+        store.proxyConfigurations = []
         store.removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
             modifiedSince: .distantPast
@@ -399,6 +584,12 @@ final class WebViewManager: ObservableObject {
             navigationHandler.disarmAuthFlow(webView)
         }
         scheduleCookieSave(for: accountID)
+        // Re-apply the stored auto-approve opt-in (the document-start
+        // script may carry a value baked in before a toggle).
+        if let account = accountStore?.accounts.first(where: { $0.id == accountID }) {
+            applyAutoApprove(accountID: accountID, enabled: account.autoApprove)
+        }
+        drainAutoApproveLog(accountID: accountID)
         QuotaService.shared.refresh(accountID: accountID, webView: webView)
         // The page runtime can still be warming up at didFinish, so the first
         // quota read may find nothing. A failed read does not arm the
@@ -466,6 +657,73 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
     ]
     static func isDownloadURL(_ url: URL) -> Bool {
         downloadExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    /// Media Photos can actually hold. SVG/WebM deliberately stay
+    /// Files-only downloads: Photos refuses them, and a refused add
+    /// must never look like a lost file.
+    enum MediaKind {
+        case image
+        case video
+    }
+    private static let photoImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp"
+    ]
+    private static let photoVideoExtensions: Set<String> = [
+        "mp4", "mov", "m4v"
+    ]
+    static func mediaKind(forExtension ext: String) -> MediaKind? {
+        let ext = ext.lowercased()
+        if photoImageExtensions.contains(ext) { return .image }
+        if photoVideoExtensions.contains(ext) { return .video }
+        return nil
+    }
+    /// MIME types that are a photo/video, for the response policy: a
+    /// main-frame image/video response is a download (below), not a
+    /// page to display — displayable media was the whole bug, since
+    /// WebKit happily shows a PNG / plays an MP4 inline and no file
+    /// ever lands anywhere.
+    static func mediaKind(forMIMEType mimeType: String?) -> MediaKind? {
+        switch mimeType?.lowercased() {
+        case "image/png", "image/jpeg", "image/gif", "image/webp",
+             "image/heic", "image/heif", "image/tiff", "image/bmp":
+            return .image
+        case "video/mp4", "video/quicktime", "video/x-m4v":
+            return .video
+        default:
+            return nil
+        }
+    }
+    /// Canonical extension per MIME type, with the extensions that
+    /// already mean the same thing and must be kept as-is (a .jpeg
+    /// stays .jpeg, a .mov stays .mov).
+    private static let extensionForMIMEType: [String: (canonical: String, acceptable: Set<String>)] = [
+        "image/png": ("png", ["png"]),
+        "image/jpeg": ("jpg", ["jpg", "jpeg"]),
+        "image/gif": ("gif", ["gif"]),
+        "image/webp": ("webp", ["webp"]),
+        "image/heic": ("heic", ["heic"]),
+        "image/heif": ("heif", ["heif", "heic"]),
+        "video/mp4": ("mp4", ["mp4", "m4v"]),
+        "video/quicktime": ("mov", ["mov"]),
+        "video/x-m4v": ("m4v", ["m4v", "mp4"]),
+        "application/zip": ("zip", ["zip"]),
+        "application/pdf": ("pdf", ["pdf"])
+    ]
+    /// Fixes a suggested filename whose extension is missing, generic
+    /// (.bin), or contradicts the bytes (a PNG named .jpg): Photos and
+    /// Files both key off the extension, so a blob download suggested
+    /// as plain "download" would otherwise be unsavable to Photos.
+    /// Names whose extension already matches the MIME type — the
+    /// normal ZIP/image/video case — pass through untouched.
+    static func correctedFilename(_ name: String, mimeType: String?) -> String {
+        guard let mimeType = mimeType?.lowercased(),
+              let rule = extensionForMIMEType[mimeType] else { return name }
+        let ext = (name as NSString).pathExtension.lowercased()
+        if rule.acceptable.contains(ext) { return name }
+        let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let stem = base.isEmpty ? "download" : base
+        return "\(stem).\(rule.canonical)"
     }
 
     private func logNav(_ decision: String, host: String?) {
@@ -545,6 +803,21 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             return
         }
         let scheme = url.scheme?.lowercased() ?? ""
+        if navigationAction.shouldPerformDownload {
+            // The page/link explicitly asked for a download (download
+            // attribute): hand it to WKDownload, in whichever web view
+            // (account or popup) it was tapped. This MUST come before
+            // the blob:/data: allow below: chat attachments download
+            // through blob: URLs, and allowing those first turned a
+            // PNG download into an image page and an MP4 download
+            // into inline playback (a ZIP only worked because the
+            // response policy cannot display it and downloaded it
+            // there instead). Login navigations never carry the
+            // download attribute, so containment is unaffected.
+            logNav("download-action", host: url.host)
+            decisionHandler(.download)
+            return
+        }
         if scheme == "about" || scheme == "blob" || scheme == "data" {
             decisionHandler(.allow)
             return
@@ -554,14 +827,6 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             // another app mid-login.
             logNav("blocked-scheme-\(scheme)", host: url.host)
             decisionHandler(.cancel)
-            return
-        }
-        if navigationAction.shouldPerformDownload {
-            // The page/link explicitly asked for a download (download
-            // attribute): hand it to WKDownload, in whichever web view
-            // (account or popup) it was tapped.
-            logNav("download-action", host: url.host)
-            decisionHandler(.download)
             return
         }
         if isPopup(webView) {
@@ -699,11 +964,27 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
     /// the server marks Content-Disposition: attachment, becomes a
     /// WKDownload instead of a dead navigation. This is the path a
     /// chat attachment tap takes once the action policy lets it load.
+    ///
+    /// A main-frame photo/video response in the account view downloads
+    /// too, even though WebKit CAN display it: tapping a PNG/MP4 link
+    /// (or a blob: attachment whose download attribute WebKit did not
+    /// flag) used to just show/play it inline, leaving no file in
+    /// Files or Photos. In-page images/video, the lightbox, quota and
+    /// group-chat fetches are subresource loads and never reach this
+    /// policy. The login popup is exempt — nothing there is a file the
+    /// user asked to save, and its flow must not be diverted.
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         let disposition = (navigationResponse.response as? HTTPURLResponse)?
             .value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
         if !navigationResponse.canShowMIMEType || disposition.contains("attachment") {
             logNav("download-response", host: navigationResponse.response.url?.host)
+            decisionHandler(.download)
+            return
+        }
+        if navigationResponse.isForMainFrame,
+           !isPopup(webView),
+           Self.mediaKind(forMIMEType: navigationResponse.response.mimeType) != nil {
+            logNav("download-media-response", host: navigationResponse.response.url?.host)
             decisionHandler(.download)
             return
         }
@@ -732,6 +1013,9 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             .replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || name == "." || name == ".." { name = "download" }
+        // Blob downloads are often suggested extensionless; without
+        // the real extension Photos refuses the file at add time.
+        name = Self.correctedFilename(name, mimeType: response.mimeType)
         var destination = documents.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: destination.path) {
             let ext = destination.pathExtension
@@ -781,4 +1065,192 @@ final class WebViewNavigationHandler: NSObject, WKNavigationDelegate, WKUIDelega
             WebViewManager.shared.downloadDidFail(name: name, error: error)
         }
     }
+}
+
+
+/// The auto-approve watcher, same vetting rules as desktop
+/// (MuseScripts.swift): per-account opt-in only, exact one-time
+/// Allow/Approve labels on standard approval cards, danger text
+/// (payment, sending mail/messages, deleting, passwords/security,
+/// ambiguous cards) always stays manual. `__MUSE_AUTO_APPROVE_INITIAL__`
+/// is replaced with this account's stored setting.
+enum AutoApproveScript {
+    static func source(enabled: Bool) -> String {
+        template.replacingOccurrences(
+            of: "__MUSE_AUTO_APPROVE_INITIAL__",
+            with: enabled ? "true" : "false")
+    }
+
+    private static let template: String = #"""
+// Auto-approve watcher, per-account opt-in (default OFF).
+// Native code replaces __MUSE_AUTO_APPROVE_INITIAL__ with this account's
+// setting and can flip window.__museAutoApprove live when the user
+// toggles it. Same vetting rules as desktop; see comments inside.
+(() => {
+  try {
+    if (location.protocol !== 'https:') return;
+    if (window !== window.top) return;
+    const host = (location.hostname || '').toLowerCase();
+    if (host !== 'muse.ai' && !host.endsWith('.muse.ai')) return;
+    if (window.__museAutoApproveInstalled) {
+      window.__museAutoApprove = __MUSE_AUTO_APPROVE_INITIAL__;
+      return;
+    }
+    window.__museAutoApproveInstalled = true;
+    window.__museAutoApprove = __MUSE_AUTO_APPROVE_INITIAL__;
+    // Auto-approve watcher (per-account opt-in, default OFF).
+    // Native code sets window.__museAutoApprove for THIS account's page
+    // only; every other account's page keeps it false and nothing here
+    // ever clicks. The click rule is deliberately narrow — when in
+    // doubt, do nothing and let the human decide:
+    // - muse.ai top frame only;
+    // - the button label is exactly a one-time "Allow" / "Approve"
+    //   (never "Always allow", "Confirm", "Continue", "Authorize"...);
+    // - it sits in a standard approval scope (dialog / permission /
+    //   approval card, or a small inline tool-approval card) that also
+    //   offers a Deny/Reject/Cancel button and reads like an approval
+    //   request;
+    // - the card text matches no danger rule (payment/purchase,
+    //   sending mail/messages to people, deleting data, passwords /
+    //   credentials / security changes, sign-out, invites, publishing,
+    //   destructive shell commands, any currency amount...);
+    // - the card contains no form fields (nothing to type into);
+    // - rate caps: per-button cooldown plus at most 12 clicks/minute.
+    // Every click is queued in __museAutoApproveLog as {at, label}
+    // only — never card text — for the native audit log to drain.
+    const BASE_DANGER_RE = /删除|移除|清空|注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|发送邮件|发送消息|邀请|发布|停用|封禁|格式化|覆盖|\bdelete\b|\bremove\b|\berase\b|\bwipe\b|\btrash\b|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|share with|\bpublish\b|post publicly|send (?:an? )?(?:email|message|sms|text message)\b|\bemail to\b|\bmessage to\b|\bwhatsapp\b|\btelegram\b|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
+    const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
+    // Clickable labels: one-time allow/approve ONLY, exact match.
+    const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
+    // Detection-only labels (pending-approval badge): broader on purpose.
+    // Nothing in this list is ever auto-clicked unless it also matches
+    // SINGLE_APPROVE_BTN_RE above.
+    const APPROVE_BTN_RE = /^(?:(?:允许|本次允许|仅允许一次|始终允许|总是允许|批准|始终批准|确认)[^，。！？]{0,18}|同意(?:并继续)?|确认授权|确认允许|继续执行|(?:allow|always\s+allow|approve|always\s+approve|authorize|grant|confirm)(?:\s+[\w\s'-]{1,28})?)$/i;
+    const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|deny|decline|reject|don't allow|do not allow|cancel|never)$/i;
+    const clickedAt = new WeakMap();
+    const clickTimes = [];
+    const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+    const isDanger = (txt) => {
+      if (BASE_DANGER_RE.test(txt)) return true;
+      const extra = window.__museAutoApproveExtraDanger || '';
+      return extra ? extra.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean).some((w) => txt.toLowerCase().includes(w.toLowerCase())) : false;
+    };
+    const isNotHidden = (el) => {
+      if (!el || !el.isConnected) return false;
+      try {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+      } catch (_) {}
+      return true;
+    };
+    const isClickable = (b) => {
+      if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true' || !isNotHidden(b)) return false;
+      const r = b.getBoundingClientRect();
+      return r.width >= 20 && r.height >= 14;
+    };
+    // One approval scope -> the single vetted button, or null.
+    const vetApprovalScope = (box, maxText) => {
+      const txt = (box.innerText || box.textContent || '').trim();
+      if (!txt || txt.length > maxText || !PROMPT_RE.test(txt) || isDanger(txt)) return null;
+      // A card with fields is a form (credentials, amounts, recipients),
+      // never a plain tool approval.
+      if (box.querySelector('input, textarea, select, [contenteditable="true"]')) return null;
+      const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter(isClickable);
+      if (btns.length < 2 || btns.length > 6) return null;
+      if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) return null;
+      const singles = btns.filter((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
+      if (singles.length !== 1) return null;
+      return singles[0];
+    };
+    const findApprovalTarget = () => {
+      const host = (location.hostname || '').toLowerCase();
+      if (location.protocol !== 'https:' || window !== window.top) return null;
+      if (host !== 'muse.ai' && !host.endsWith('.muse.ai')) return null;
+      const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
+      for (const box of scopes) {
+        const r = box.getBoundingClientRect();
+        if (r.width < 120 || r.height < 40 || !isNotHidden(box)) continue;
+        const hit = vetApprovalScope(box, 2500);
+        if (hit) return hit;
+      }
+      // Inline tool-approval card in the chat stream: start from an
+      // exact one-time Allow/Approve button and walk up to the smallest
+      // ancestor that also holds a reject button. The ancestor must
+      // still pass every vetting rule above, text cap included, so a
+      // whole message quoting an approval can never qualify.
+      const mainEl = document.querySelector('main, [role="main"]') || document.body;
+      if (mainEl) {
+        const singles = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
+          .filter((b) => isClickable(b) && SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
+        for (const btn of singles) {
+          let parent = btn.parentElement;
+          for (let depth = 0; depth < 5 && parent && parent !== mainEl && parent !== document.body; depth++) {
+            const hit = vetApprovalScope(parent, 1500);
+            if (hit === btn) return btn;
+            if (hit) break;
+            parent = parent.parentElement;
+          }
+        }
+      }
+      return null;
+    };
+    // Broader read-only detector for sidebar / macOS alerts: detects BOTH dialogs AND inline chat approval cards,
+    // including sensitive/dangerous confirmations and background-hidden WebViews.
+    const hasPendingApproval = () => {
+      if (findApprovalTarget()) return true;
+      const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
+      for (const box of scopes) {
+        if (!isNotHidden(box)) continue;
+        const txt = (box.innerText || box.textContent || '').trim();
+        if (!txt || txt.length > 3000 || !PROMPT_RE.test(txt)) continue;
+        const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
+        if (btns.some((b) => APPROVE_BTN_RE.test(getLbl(b))) && btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+          return true;
+        }
+      }
+      // Inline approval card fallback inside main chat stream (e.g. tool call Allow/Deny buttons)
+      const mainEl = document.querySelector('main, [role="main"]');
+      if (mainEl) {
+        const approveBtns = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
+          .filter((b) => !b.disabled && isNotHidden(b) && APPROVE_BTN_RE.test(getLbl(b)));
+        for (const ab of approveBtns) {
+          let parent = ab.parentElement;
+          for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
+            const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
+            if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
+              const ctxTxt = (parent.innerText || parent.textContent || '').trim();
+              if (ctxTxt.length > 0 && ctxTxt.length <= 2200 && PROMPT_RE.test(ctxTxt)) {
+                return true;
+              }
+            }
+            parent = parent.parentElement;
+          }
+        }
+      }
+      return false;
+    };
+    window.__museFindAuthPrompt = findApprovalTarget;
+    window.__museHasPendingApproval = hasPendingApproval;
+    if (!Array.isArray(window.__museAutoApproveLog)) window.__museAutoApproveLog = [];
+    window.__museAutoApproveDrainLog = () => window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length);
+    window.__museScanAutoApprove = () => {
+      if (window.__museAutoApprove !== true) return false;
+      const btn = findApprovalTarget();
+      if (!btn) return false;
+      const now = Date.now();
+      const cd = Math.max(1500, Number(window.__museAutoApproveCooldownMs) || 4000);
+      if (now - (clickedAt.get(btn) || 0) < cd) return false;
+      while (clickTimes.length && now - clickTimes[0] > 60000) clickTimes.shift();
+      if (clickTimes.length >= 12) return false;
+      clickedAt.set(btn, now);
+      clickTimes.push(now);
+      btn.click();
+      window.__museAutoApproveLog.push({ at: now, label: getLbl(btn) });
+      if (window.__museAutoApproveLog.length > 100) window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length - 100);
+      return true;
+    };
+    setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1400);
+  } catch (_) {}
+})();
+"""#
 }

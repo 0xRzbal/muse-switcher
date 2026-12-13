@@ -65,6 +65,7 @@ type ModalState =
       timezone: string;
       cookieText: string;
       proxyTestMsg: string;
+      autoApprove: boolean;
     }
   | {
       kind: "quick_prompts";
@@ -649,6 +650,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ? `<span class="compact-warm-pill" title="Prewarmed in background — click for instant switch">Instant switch</span>`
             : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="Pinned">${ICO.pin}</span>` : "";
+    const autoApprovePill = acc.autoApprove ? `<span class="compact-warm-pill warn" title="Auto-approve is ON for this account: one-time tool Allow buttons are clicked automatically">Auto-approve ON</span>` : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
         ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}</div>`
@@ -667,6 +669,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             <div class="acc-name-row">
               ${pinBadge}
               <span class="acc-name">${esc(acc.alias)}</span>
+              ${autoApprovePill}
               ${warmPill}
               <span class="compact-expiry ${expiry.tone}">${esc(compactExpiry)}</span>
               ${idx < 9 ? `<span class="kbd">⌘${idx + 1}</span>` : ""}
@@ -722,6 +725,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       <div class="acc-meta-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">Not signed in</span>`}
         ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">Dedicated proxy</span>` : ""}
+        ${acc.autoApprove ? `<span class="badge warn" title="Auto-approve is ON for this account: one-time tool Allow buttons are clicked automatically">Auto-approve ON</span>` : ""}
         ${botState === "working" ? `<span class="badge">Working</span>` : botState === "needs_auth" ? `<span class="badge warn">Awaiting authorization</span>` : isWarm ? `<span class="badge ok">Online</span>` : ""}
         ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
@@ -1055,7 +1059,7 @@ function renderAccountsStage(): string {
                 <button class="btn" id="btn-empty-legacy">${ICO.upload} Migrate a legacy extension backup</button>
               </div>
               <div class="hint-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <span>Current version v${esc(snapshot?.appVersion || "1.7.5")}</span>
+                <span>Current version v${esc(snapshot?.appVersion || "1.7.3")}</span>
                 <span>·</span>
                 <button class="btn xs ghost" id="btn-empty-check-update" style="padding:1px 6px">Check for updates</button>
                 <span>·</span>
@@ -1415,7 +1419,7 @@ function renderSkillsPluginsStage(): string {
               </div>
               <div class="panel-card-desc">${esc(pl.description)}</div>
             </div>
-            <input type="checkbox" class="switch" data-toggle-plugin="${esc(pl.id)}" ${pl.enabled ? "checked" : ""} />
+            ${pl.id === "builtin-auto-approve" ? `<span class="badge warn" title="Enable per account in the account's Configure dialog">Per-account</span>` : `<input type="checkbox" class="switch" data-toggle-plugin="${esc(pl.id)}" ${pl.enabled ? "checked" : ""} />`}
           </div>
           ${webhooksHtml}
           <div class="card-actions">
@@ -1604,10 +1608,15 @@ function renderSettingsStage(): string {
             <div class="panel-card-title">General & keep-alive</div>
             <div class="toggle-row">
               <div>
-                <strong>Automatic tool-permission approval (foreground and background keep-alive Muse accounts)</strong>
-                <small>Automatically clicks one-time authorization buttons (“Allow once”, “Allow”, etc.) while strictly blocking high-risk actions such as deleting, signing out, paying, or changing passwords.</small>
+                <strong>Auto-approve tool permissions — per account, off by default</strong>
+                <small>There is no global switch. Open an account's Configure dialog and turn on “Auto-approve” for that account only; its card then shows an “Auto-approve ON” badge. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything the app cannot classify with confidence always stay manual. The setting is local to this device and is not included in cookie backups or sync.</small>
+                <small>${(snapshot.accounts || []).filter((a) => a.autoApprove).length} account(s) currently marked.</small>
+                ${
+                  (snapshot.autoApproveLog || []).length > 0
+                    ? `<small>Recent auto-approvals: ${(snapshot.autoApproveLog || []).slice(-10).reverse().map((e) => `${esc(new Date(e.atMs).toLocaleString())} · ${esc(e.alias)} · “${esc(e.label)}”`).join(" &nbsp;|&nbsp; ")}</small>`
+                    : `<small>No auto-approvals logged yet.</small>`
+                }
               </div>
-              <input type="checkbox" class="switch" id="set-auto-approve" ${st.autoApprove ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
@@ -2089,6 +2098,16 @@ function renderModal(): string {
               <input id="m-acc-tz" class="input" placeholder="Leave blank to follow the system time zone" value="${esc(modal.timezone)}" />
             </div>
             <div class="field">
+              <label>Auto-approve tool permissions for this account only</label>
+              <div class="toggle-row">
+                <div>
+                  <strong>Automatically click one-time “Allow” on tool-approval cards</strong>
+                  <small>Off by default. Warning: while ON, ordinary tool approvals for this account no longer wait for you. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything ambiguous are never auto-clicked and stay manual — but detection is text-based, so only enable this on accounts where that trade-off is acceptable. Local to this device; not in backups or sync. Importing cookies or clearing the session turns it back off.</small>
+                </div>
+                <input type="checkbox" class="switch" id="m-acc-auto-approve" ${modal.autoApprove ? "checked" : ""} />
+              </div>
+            </div>
+            <div class="field">
               <label>Import cookies (optional, supports JSON array / Netscape cookies.txt / HTTP Cookie header)</label>
               <textarea id="m-acc-cookie" class="textarea mono" rows="4" placeholder="Paste muse.ai (and optionally meta.com) cookies — other domains are filtered out automatically…">${esc(modal.cookieText)}</textarea>
               <div class="hint-text">Tip: if both .muse.ai and .meta.com cookies are present, the real email can be identified automatically.</div>
@@ -2565,6 +2584,7 @@ function openAddAccountModal(): Promise<void> {
     timezone: "",
     cookieText: "",
     proxyTestMsg: "",
+    autoApprove: false,
   });
 }
 
@@ -2778,6 +2798,7 @@ function bindEvents(): void {
         timezone: acc.timezone || "",
         cookieText: "",
         proxyTestMsg: "",
+        autoApprove: Boolean(acc.autoApprove),
       });
     };
   });
@@ -3213,9 +3234,7 @@ function bindEvents(): void {
   document.getElementById("set-auto-updates")?.addEventListener("change", (e) => {
     void runAction(() => api.updateSettings({ autoCheckUpdates: (e.target as HTMLInputElement).checked }));
   });
-  document.getElementById("set-auto-approve")?.addEventListener("change", (e) => {
-    void runAction(() => api.updateSettings({ autoApprove: (e.target as HTMLInputElement).checked }));
-  });
+  // Auto-approve has no global switch (per-account opt-in only).
   document.getElementById("set-same-proxy-limit")?.addEventListener("change", (e) => {
     const val = Number((e.target as HTMLSelectElement).value);
     void runAction(() =>
@@ -3447,6 +3466,7 @@ function bindEvents(): void {
       m.proxyUrl = proxy;
       m.timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       m.cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
+      m.autoApprove = (document.getElementById("m-acc-auto-approve") as HTMLInputElement)?.checked || false;
       m.proxyTestMsg = "Testing speed…";
       render();
       void runAction(async () => {
@@ -3469,6 +3489,11 @@ function bindEvents(): void {
       const proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
       const timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
+      const autoApprove = (document.getElementById("m-acc-auto-approve") as HTMLInputElement)?.checked || false;
+      if (autoApprove && !m.autoApprove) {
+        const ok = confirm("Turn ON auto-approve for this account?\n\nOne-time tool “Allow” buttons will be clicked automatically without waiting for you. Payment, sending messages/email, deleting, passwords/security and anything ambiguous still stay manual, but detection is text-based and cannot be perfect. Only continue if that trade-off is acceptable for this account.");
+        if (!ok) return;
+      }
       void runAction(async () => {
         if (m.editingId) {
           await api.updateAccount({
@@ -3480,9 +3505,10 @@ function bindEvents(): void {
             proxyUrl: proxyUrl || null,
             timezone: timezone || null,
             cookieText: cookieText || undefined,
+            autoApprove,
           });
         } else {
-          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText });
+          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText, autoApprove });
         }
         await openModal(null);
       });

@@ -23,6 +23,8 @@ struct DashboardView: View {
     @State private var pendingDeletion: MuseAccount?
     @State private var showDeleteConfirmation = false
     @State private var showGroupChats = false
+    @State private var pendingAutoApprove: MuseAccount?
+    @State private var showAutoApproveConfirmation = false
 
     var body: some View {
         ScrollView {
@@ -35,6 +37,7 @@ struct DashboardView: View {
                     accountsSection
                 }
                 backupSection
+                autoApproveSection
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -64,6 +67,8 @@ struct DashboardView: View {
                 ManageAccountsView()
             case .rename(let account):
                 RenameAccountView(account: account)
+            case .proxy(let account):
+                ProxySettingsView(account: account)
             case .share(let url):
                 ShareSheet(items: [url])
             }
@@ -88,6 +93,19 @@ struct DashboardView: View {
             }
         } message: {
             Text("The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone.")
+        }
+        .confirmationDialog("Turn on auto-approve?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
+            if let account = pendingAutoApprove {
+                Button("Turn on for \(account.name)") {
+                    store.setAutoApprove(id: account.id, enabled: true)
+                    pendingAutoApprove = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingAutoApprove = nil
+            }
+        } message: {
+            Text("One-time tool “Allow” buttons for this account only will be clicked automatically, without waiting for you. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything ambiguous still stay manual — but detection is text-based and cannot be perfect. Only turn this on for an account where that trade-off is acceptable.")
         }
     }
 
@@ -219,6 +237,7 @@ struct DashboardView: View {
     /// no memory spike from opening every account at once.
     private func refreshLiveAccounts() {
         for id in WebViewManager.shared.liveAccountIDs {
+            WebViewManager.shared.drainAutoApproveLog(accountID: id)
             if let webView = WebViewManager.shared.existingWebView(for: id) {
                 QuotaService.shared.refresh(accountID: id, webView: webView, force: true)
             }
@@ -306,6 +325,21 @@ struct DashboardView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let proxy = account.proxy {
+                            Label(proxy.badgeText, systemImage: "network")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(proxy.enabled ? Color.indigo : Color.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(
+                                    proxy.enabled
+                                        ? Color.indigo.opacity(0.12)
+                                        : Color(uiColor: .secondarySystemFill)))
+                                .accessibilityLabel(proxy.enabled
+                                    ? "Dedicated proxy on, \(proxy.type.label), \(proxy.host) port \(proxy.port)"
+                                    : "Proxy configured but off")
+                        }
                     }
                     Spacer(minLength: 8)
                     if quota.refreshing.contains(account.id) {
@@ -316,6 +350,12 @@ struct DashboardView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
                     }
+                }
+
+                if account.autoApprove {
+                    Label("Auto-approve ON — tool Allow buttons are clicked automatically", systemImage: "checkmark.shield.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
                 }
 
                 quotaSection(for: account)
@@ -339,9 +379,28 @@ struct DashboardView: View {
                 Label("Rename", systemImage: "pencil")
             }
             Button {
+                activeSheet = .proxy(account)
+            } label: {
+                Label("Dedicated proxy…", systemImage: "network")
+            }
+            Button {
                 activeSheet = .manage
             } label: {
                 Label("Reorder accounts", systemImage: "arrow.up.arrow.down")
+            }
+            if account.autoApprove {
+                Button {
+                    store.setAutoApprove(id: account.id, enabled: false)
+                } label: {
+                    Label("Turn off auto-approve", systemImage: "checkmark.shield")
+                }
+            } else {
+                Button {
+                    pendingAutoApprove = account
+                    showAutoApproveConfirmation = true
+                } label: {
+                    Label("Turn on auto-approve…", systemImage: "checkmark.shield")
+                }
             }
             Divider()
             Button(role: .destructive) {
@@ -439,6 +498,45 @@ struct DashboardView: View {
         .padding(.top, 24)
     }
 
+    // MARK: - Auto-approve audit
+
+    private var autoApproveSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Auto-approve")
+                .font(.title3.weight(.bold))
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Off by default, per account. Long-press an account card to turn it on for that account only. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked; payment, sending email/messages, deleting, passwords/security, “Always allow” and anything ambiguous always stay manual. The setting is local to this iPhone and is not included in cookie backups.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if store.autoApproveLog.isEmpty {
+                    Text("No auto-approvals logged yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.autoApproveLog.suffix(10).reversed()) { entry in
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .foregroundStyle(.orange)
+                            Text("\(entry.accountName) · “\(entry.label)”")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text(entry.at, style: .time)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(entry.at, style: .date)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .appCard()
+        }
+    }
+
     // MARK: - Backup
 
     private var backupSection: some View {
@@ -468,7 +566,7 @@ struct DashboardView: View {
             }
             .appCard()
 
-            Label("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices.", systemImage: "lock.fill")
+            Label("The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, so you can move accounts between devices. Proxy settings and passwords are not included.", systemImage: "lock.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
@@ -558,6 +656,7 @@ struct DashboardView: View {
 private enum DashboardSheet: Identifiable {
     case manage
     case rename(MuseAccount)
+    case proxy(MuseAccount)
     case share(URL)
 
     var id: String {
@@ -566,6 +665,8 @@ private enum DashboardSheet: Identifiable {
             return "manage"
         case .rename(let account):
             return "rename-\(account.id.uuidString)"
+        case .proxy(let account):
+            return "proxy-\(account.id.uuidString)"
         case .share(let url):
             return "share-\(url.path)"
         }
@@ -607,6 +708,7 @@ struct ManageAccountsView: View {
     @EnvironmentObject private var store: AccountStore
     @Environment(\.dismiss) private var dismiss
     @State private var renameTarget: MuseAccount?
+    @State private var proxyTarget: MuseAccount?
     @State private var deletionRequest: DeletionRequest?
     @State private var showDeleteConfirmation = false
     /// Owned here instead of read from the environment, so entering Select
@@ -673,6 +775,9 @@ struct ManageAccountsView: View {
             }
             .sheet(item: $renameTarget) { account in
                 RenameAccountView(account: account)
+            }
+            .sheet(item: $proxyTarget) { account in
+                ProxySettingsView(account: account)
             }
             .confirmationDialog(Text(deletionDialogTitle), isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
                 if let request = deletionRequest {
@@ -762,6 +867,11 @@ struct ManageAccountsView: View {
                 } label: {
                     Label("Rename", systemImage: "pencil")
                 }
+                Button {
+                    proxyTarget = account
+                } label: {
+                    Label("Dedicated proxy…", systemImage: "network")
+                }
                 Divider()
                 Button(role: .destructive) {
                     requestDeletion(.single(account))
@@ -817,9 +927,20 @@ struct ManageAccountsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            if account.autoApprove {
+                Text("Auto-approve ON")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+            }
             Text("\(account.cookieCount) cookies")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let proxy = account.proxy {
+                Label(proxy.badgeText, systemImage: "network")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(proxy.enabled ? Color.indigo : Color.secondary)
+                    .lineLimit(1)
+            }
         }
     }
 
@@ -1043,5 +1164,269 @@ struct RenameAccountView: View {
         guard !trimmed.isEmpty else { return }
         store.renameAccount(id: account.id, newName: trimmed)
         dismiss()
+    }
+}
+
+// MARK: - Dedicated proxy
+
+/// Per-account proxy settings, desktop parity: one dedicated proxy
+/// per account with a test-connection button and a badge on the
+/// account card. Fields are host / port / type / optional username +
+/// password, plus a paste box for the protocol://user:pass@host:port
+/// string providers hand out (it only fills the fields — nothing is
+/// saved until Save, so what will be stored is always visible first).
+///
+/// The password is never shown back: a saved one reads as "saved —
+/// leave blank to keep", and saving stores it in the Keychain only.
+struct ProxySettingsView: View {
+    let account: MuseAccount
+
+    @EnvironmentObject private var store: AccountStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var enabled: Bool
+    @State private var type: ProxyType
+    @State private var host: String
+    @State private var portText: String
+    @State private var username: String
+    @State private var password: String = ""
+    @State private var pasteText: String = ""
+    @State private var errorMessage: String?
+    @State private var testMessage: String?
+    @State private var isTesting = false
+    @State private var showTutorial = false
+    @State private var showRemoveConfirmation = false
+
+    init(account: MuseAccount) {
+        self.account = account
+        let proxy = account.proxy
+        _enabled = State(initialValue: proxy?.enabled ?? false)
+        _type = State(initialValue: proxy?.type ?? .http)
+        _host = State(initialValue: proxy?.host ?? "")
+        _portText = State(initialValue: proxy.map { String($0.port) } ?? "")
+        _username = State(initialValue: proxy?.username ?? "")
+    }
+
+    private var hasSavedPassword: Bool { store.hasProxyPassword(id: account.id) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Use a dedicated proxy for this account", isOn: $enabled)
+                } footer: {
+                    Text("Only this account's traffic uses it — sign-in, chats, quota and group chats included. Other accounts keep their own connection. If the proxy is down, this account will not load instead of silently using your real IP.")
+                }
+
+                Section {
+                    Picker("Type", selection: $type) {
+                        ForEach(ProxyType.allCases, id: \.self) { proxyType in
+                            Text(proxyType.label).tag(proxyType)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    TextField("Host (gate.example.com)", text: $host)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("Port (8080)", text: $portText)
+                        .keyboardType(.numberPad)
+                    TextField("Username (optional)", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField(
+                        hasSavedPassword ? "Password (saved — leave blank to keep)" : "Password (optional)",
+                        text: $password)
+                        .textContentType(.password)
+                } header: {
+                    Text("Proxy")
+                } footer: {
+                    Text("Leave username and password empty if your provider whitelists your IP instead. The password is stored in this iPhone's Keychain only — never in the cookie backup.")
+                }
+
+                Section {
+                    TextField("protocol://user:pass@host:port", text: $pasteText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    Button("Fill the fields from this") { fillFromPaste() }
+                        .disabled(pasteText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button {
+                        showTutorial = true
+                    } label: {
+                        Label("How do I get a proxy?", systemImage: "questionmark.circle.fill")
+                    }
+                } header: {
+                    Text("Paste what your provider gave you")
+                } footer: {
+                    Text("Also accepts host:port:user:pass. Filling only puts the values in the fields above — check them, test, then Save.")
+                }
+
+                Section {
+                    Button {
+                        testConnection()
+                    } label: {
+                        if isTesting {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Testing…")
+                            }
+                        } else {
+                            Label("Test connection", systemImage: "bolt.horizontal.circle")
+                        }
+                    }
+                    .disabled(isTesting)
+                    if let testMessage {
+                        Text(testMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.red)
+                    }
+                } footer: {
+                    Text("Saving reloads this account's page next time you open it, so the new route applies to everything. The login itself is kept.")
+                }
+
+                if account.proxy != nil {
+                    Section {
+                        Button("Remove proxy from this account", role: .destructive) {
+                            showRemoveConfirmation = true
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Proxy — \(account.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .font(.body.weight(.semibold))
+                }
+            }
+            .sheet(isPresented: $showTutorial) {
+                ProxyTutorialView()
+            }
+            .confirmationDialog(
+                "Remove this account's proxy?",
+                isPresented: $showRemoveConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Remove proxy", role: .destructive) { removeProxy() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The saved password is deleted too, and the account goes back to your normal connection.")
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    /// Builds validated settings from the fields, or sets the inline
+    /// error and returns nil. `forTest` ignores the on/off switch —
+    /// testing a proxy you have not switched on yet is the point.
+    private func validatedSettings(forTest: Bool) -> AccountProxySettings? {
+        errorMessage = nil
+        let trimmedHost = host.trimmingCharacters(in: .whitespaces)
+        let trimmedUsername = username.trimmingCharacters(in: .whitespaces)
+        // Everything empty and switched off = "no proxy", a valid save.
+        if !enabled && !forTest && trimmedHost.isEmpty && portText.isEmpty
+            && trimmedUsername.isEmpty && password.isEmpty {
+            return nil
+        }
+        if trimmedHost.isEmpty {
+            errorMessage = "Enter the proxy host — the address your provider gave you, like gate.example.com or 203.0.113.10."
+            return nil
+        }
+        guard let port = Int(portText.trimmingCharacters(in: .whitespaces)) else {
+            errorMessage = "The port must be a number between 1 and 65535, like 8080 or 1080."
+            return nil
+        }
+        if let problem = AccountProxySettings.validate(
+            host: trimmedHost, port: port,
+            username: trimmedUsername.isEmpty ? nil : trimmedUsername) {
+            errorMessage = problem
+            return nil
+        }
+        if trimmedUsername.isEmpty && !password.isEmpty {
+            errorMessage = "You typed a password but no username. Fill in both, or clear both if your provider whitelists your IP."
+            return nil
+        }
+        if !trimmedUsername.isEmpty && password.isEmpty && !hasSavedPassword {
+            errorMessage = "You typed a username but no password. Fill in both, or clear both if your provider whitelists your IP."
+            return nil
+        }
+        return AccountProxySettings(
+            enabled: forTest ? true : enabled,
+            type: type,
+            host: trimmedHost,
+            port: port,
+            username: trimmedUsername.isEmpty ? nil : trimmedUsername)
+    }
+
+    private func passwordChange(for settings: AccountProxySettings?) -> ProxyPasswordChange {
+        guard let settings, settings.username != nil else { return .remove }
+        if !password.isEmpty { return .set(password) }
+        return .keep
+    }
+
+    private func effectivePassword(for settings: AccountProxySettings) -> String? {
+        if !password.isEmpty { return password }
+        if settings.username != nil { return ProxyKeychain.load(accountID: account.id) }
+        return nil
+    }
+
+    private func save() {
+        let settings = validatedSettings(forTest: false)
+        if errorMessage != nil { return }
+        let saved = store.updateProxy(
+            id: account.id, settings: settings,
+            passwordChange: passwordChange(for: settings))
+        if saved {
+            dismiss()
+        } else {
+            errorMessage = "The password could not be saved to the Keychain, so nothing was changed. Unlock the iPhone and try again."
+        }
+    }
+
+    private func removeProxy() {
+        if store.updateProxy(id: account.id, settings: nil, passwordChange: .remove) {
+            dismiss()
+        } else {
+            errorMessage = "The proxy could not be removed. Try again."
+        }
+    }
+
+    private func fillFromPaste() {
+        errorMessage = nil
+        guard let parsed = AccountProxySettings.parse(pasteText) else {
+            errorMessage = "That does not look like a proxy address. Use protocol://user:pass@host:port (protocol is http or socks5) or host:port:user:pass — the tutorial shows examples."
+            return
+        }
+        enabled = true
+        type = parsed.settings.type
+        host = parsed.settings.host
+        portText = String(parsed.settings.port)
+        username = parsed.settings.username ?? ""
+        password = parsed.password ?? ""
+        pasteText = ""
+        testMessage = "Filled in. Test the connection, then Save."
+    }
+
+    private func testConnection() {
+        guard let settings = validatedSettings(forTest: true) else { return }
+        let password = effectivePassword(for: settings)
+        isTesting = true
+        testMessage = nil
+        Task { @MainActor in
+            let message = await WebViewManager.testProxy(settings: settings, password: password)
+            testMessage = message
+            isTesting = false
+        }
     }
 }

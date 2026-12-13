@@ -63,6 +63,15 @@ class Scripts(private val context: Context) {
         context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }
 
     val quota: String = asset("quota.js")
+    private val autoApproveTemplate: String = asset("auto-approve.js")
+
+    /**
+     * Per-account auto-approve watcher with this account's opt-in baked
+     * in (same vetting rules as desktop/iOS). Native code can flip
+     * window.__museAutoApprove live when the user toggles the setting.
+     */
+    fun autoApprove(enabled: Boolean): String = autoApproveTemplate
+        .replace("__MUSE_AUTO_APPROVE_INITIAL__", if (enabled) "true" else "false")
     val raf: String = asset("raf.js")
     val netHook: String = asset("nethook.js")
     val wake: String = asset("wake.js")

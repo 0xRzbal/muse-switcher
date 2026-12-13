@@ -42,6 +42,7 @@ class Ui(val activity: Activity) {
     val line = if (dark) Color.parseColor("#2A2E3E") else Color.parseColor("#E3E6EE")
     val accent = Color.parseColor("#2462EA")
     val danger = Color.parseColor("#DC2626")
+    val warn = Color.parseColor("#F59E0B")
 
     // iOS AppTheme.heroGradient: SwiftUI .indigo -> .blue, top-leading to
     // bottom-trailing. Used for the dashboard summary card and icon tiles.
@@ -165,6 +166,23 @@ class Ui(val activity: Activity) {
                 isSingleLine = true
             }
         }
+
+    /** Password field: masked, no suggestions/autocorrect. */
+    fun passwordInput(hintText: String): EditText = input(hintText).apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    }
+
+    /** Small capsule badge, like the iOS proxy badge on account cards. */
+    fun badge(s: String, active: Boolean): TextView = TextView(activity).apply {
+        text = s; textSize = 12f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setTextColor(if (active) indigo else muted)
+        background = rounded(
+            if (active) Color.argb(31, 88, 86, 214) else line, 12)
+        setPadding(dp(8), dp(3), dp(8), dp(3))
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
 
     fun check(s: String, checked: Boolean): CheckBox = CheckBox(activity).apply {
         text = s; isChecked = checked; textSize = 15f; setTextColor(this@Ui.text)

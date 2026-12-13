@@ -55,6 +55,11 @@ pub struct MuseAccountRecord {
   pub tags: Vec<String>,
   #[serde(default)]
   pub email_locked: bool,
+  /// Per-account auto-approve opt-in (v1.7.6), default OFF. Local to
+  /// this device: stripped from backup/sync payloads, never in the
+  /// plain cookie backup.
+  #[serde(default)]
+  pub auto_approve: bool,
 }
 
 fn default_unknown() -> String {
@@ -564,6 +569,18 @@ pub struct AccountBotState {
   pub status: String,
 }
 
+/// One auto-approved click for the audit log: time + account + button
+/// label only, never the approval card's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoApproveLogEntry {
+  pub id: String,
+  pub account_id: String,
+  pub alias: String,
+  pub at_ms: i64,
+  pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadItemRecord {
@@ -599,6 +616,10 @@ pub struct MuseStoreFile {
   pub site_adapter_overrides: Vec<SiteAdapterConfig>,
   #[serde(default)]
   pub settings: AppSettings,
+  /// Audit log of auto-approved clicks (newest last, capped). Local
+  /// only: not part of any backup/sync payload.
+  #[serde(default)]
+  pub auto_approve_log: Vec<AutoApproveLogEntry>,
 }
 
 fn default_store_ver() -> i32 {
@@ -633,6 +654,7 @@ pub struct ManagerSnapshot {
   pub update_state: UpdateState,
   pub downloads: Vec<DownloadItemRecord>,
   pub relay_state: RelayState,
+  pub auto_approve_log: Vec<AutoApproveLogEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -806,7 +828,7 @@ pub fn default_builtin_plugins(ts: i64) -> Vec<PluginRecord> {
       id: "builtin-auto-approve".into(),
       name: "Muse 自动授权确认守护".into(),
       version: "1.0.0".into(),
-      description: "监听 Muse 工具/网页操作授权弹窗，自动点击「单次允许」；遇到删除、支付、登出等高危操作自动跳过。".into(),
+      description: "Per-account opt-in (off by default): mark an account in its settings and only that account auto-clicks one-time tool Allow buttons. Payment, sending mail/messages, deleting, passwords and anything ambiguous always stay manual. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.".into(),
       author: "Muse Switcher".into(),
       builtin: true,
       enabled: false,
@@ -1024,6 +1046,7 @@ pub fn create_default_store() -> MuseStoreFile {
     quick_prompts: default_quick_prompts(),
     site_adapter_overrides: vec![],
     settings: AppSettings::default(),
+    auto_approve_log: vec![],
   }
 }
 
@@ -1041,8 +1064,12 @@ pub fn load_store(path: &Path) -> MuseStoreFile {
   if parsed.quick_prompts.is_empty() {
     parsed.quick_prompts = default_quick_prompts();
   }
+  // v1.7.6: auto-approve is per-account opt-in only; the retired global
+  // switch enables nothing. Plugin config still applies to marked
+  // accounts.
+  parsed.settings.auto_approve = false;
   if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
-    pl.enabled = parsed.settings.auto_approve;
+    pl.enabled = false;
   }
   parsed
 }

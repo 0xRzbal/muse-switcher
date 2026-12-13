@@ -86,7 +86,7 @@ export function createDefaultBuiltinPlugins(nowMs = Date.now()): PluginRecord[] 
       name: "Auto-Approve Tool Permissions",
       version: "1.0.0",
       description:
-        "Automatically detect one-time tool/command authorization popups on the Muse page and click “Allow”, while strictly blocking high-risk actions such as deleting, signing out, paying, or changing passwords.",
+        "Per-account opt-in (off by default): mark an account in its settings and only that account auto-clicks one-time tool “Allow” buttons. Payment, sending mail/messages, deleting, passwords and anything ambiguous always stay manual. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.",
       author: "Muse Switcher",
       builtin: true,
       enabled: false,

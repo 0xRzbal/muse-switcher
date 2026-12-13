@@ -27,8 +27,8 @@ check("manifest: launcher MainActivity, no backup", ".MainActivity" in man and '
 gradle = (ROOT/"app/build.gradle.kts").read_text()
 check("universal APK: no abiFilters / ndk / splits",
       not re.search(r"abiFilters|ndk\s*\{|splits\s*\{", gradle))
-check("version 1.7.5/37, min26 target35",
-      all(s in gradle for s in ('versionName = "1.7.5"',"versionCode = 37","minSdk = 26","targetSdk = 35","compileSdk = 35")))
+check("version 1.7.6/38, min26 target35",
+      all(s in gradle for s in ('versionName = "1.7.6"',"versionCode = 38","minSdk = 26","targetSdk = 35","compileSdk = 35")))
 check("deps only webkit+coroutines", gradle.count("implementation(") == 2)
 
 # ---------- JS syntax ----------
@@ -74,8 +74,44 @@ check("no secrets / sample cookies", not re.search(r"(ghp_|github_pat_|-----BEGI
 for api in ["WebViewCompat.setProfile","ProfileStore.getInstance().getOrCreateProfile",
             "CookieManagerCompat.getCookieInfo","WebViewFeature.MULTI_PROFILE",
             "WebViewFeature.GET_COOKIE_INFO","addDocumentStartJavaScript","onRenderProcessGone",
-            "deleteProfile","getCurrentWebViewPackage"]:
+            "deleteProfile","getCurrentWebViewPackage",
+            "ProxyController.getInstance().setProxyOverride",
+            "ProxyController.getInstance().clearProxyOverride",
+            "WebViewFeature.PROXY_OVERRIDE","onReceivedHttpAuthRequest"]:
     check(f"API used: {api}", api in src)
+
+# ---------- BUG 2: login stays in-app (host rule mirrors desktop verbatim) ----------
+def is_in_app_host(h):
+    h = (h or "").lower()
+    if not h: return False
+    return (h == "muse.ai" or h.endswith(".muse.ai")
+        or h == "meta.com" or h.endswith(".meta.com")
+        or h == "facebook.com" or h.endswith(".facebook.com")
+        or "google.com" in h or "apple.com" in h)
+for host, want in [
+    ("muse.ai", True), ("www.muse.ai", True), ("accountscenter.meta.com", True),
+    ("meta.com", True), ("facebook.com", True), ("www.facebook.com", True),
+    ("accounts.google.com", True), ("appleid.apple.com", True),
+    ("idmsa.apple.com", True), ("example.com", False), ("notmuse.ai", False),
+    ("fakemeta.com", False), ("", False), (None, False),
+    # desktop 'contains' rule, kept verbatim — do not 'fix' alone:
+    ("evilgoogle.com", True), ("google.com.evil.com", True),
+]:
+    check(f"in-app host {host!r} -> {want}", is_in_app_host(host) == want)
+check("WebViews: isInAppHost defined + used by shouldOverrideUrlLoading",
+      "fun isInAppHost" in src and "isInAppHost(host)" in src)
+check("WebViews: popups enabled + onCreateWindow + onCloseWindow",
+      all(s in src for s in ("setSupportMultipleWindows(true)",
+        "javaScriptCanOpenWindowsAutomatically = true",
+        "override fun onCreateWindow", "override fun onCloseWindow",
+        "WebView.WebViewTransport")))
+check("WebViews: single setProfile call site (popup cannot take another profile)",
+      src.count("WebViewCompat.setProfile(") == 1)
+check("WebViews: popup returns to muse.ai, non-auth ejected, popup closed",
+      "popups[accountId] === view" in src and "closePopup(accountId)" in src)
+check("MainActivity: popup overlay wired (layer + open/close callbacks)",
+      all(s in src for s in ("popupLayer", "onPopupOpened", "onPopupClosed",
+        "fun showPopup", "fun hidePopup")))
 
 # ---------- Python mirror: mentions ----------
 def is_alnum(c): return c is not None and ord(c)<128 and c.isalnum()
@@ -230,6 +266,89 @@ check("evaluateJavascript string-in-string", js_decode(json.dumps('{"ok":true}')
 check("evaluateJavascript null/undefined", js_decode("null") is None and js_decode(None) is None)
 check("evaluateJavascript boolean", js_decode("true") is True)
 check("evaluateJavascript unicode+quotes", js_decode(json.dumps('a "b" 正在'))=='a "b" 正在')
+
+# ---------- per-account proxy ----------
+check("proxy: password encrypted via AndroidKeyStore, never plain in models",
+      "ProxyPasswordCrypto" in src and "AndroidKeyStore" in src
+      and "passwordCipher" in src)
+cookie_logic = (ROOT/"app/src/main/java/com/fallahibagaskara/museswitcher/CookieLogic.kt").read_text()
+check("proxy: plain cookie backup carries no proxy field",
+      "proxy" not in cookie_logic.lower().split("exportbackup")[1].split("data class")[0])
+check("proxy: auth answered only for the applied proxy host",
+      "host.equals(settings.host, ignoreCase = true)" in src)
+check("proxy: group permit serialises differing routes",
+      "routeCompatible" in src and "prepareProxyFor(account)" in src)
+check("proxy: no direct fallback rule added",
+      "addDirect" not in src)
+
+def valid_host(host):
+    if ":" in host:
+        return len(host) <= 45 and all(c in "0123456789abcdefABCDEF:." for c in host)
+    if len(host) > 253: return False
+    labels = host.split(".")
+    for label in labels:
+        if not label or len(label) > 63: return False
+        if label.startswith("-") or label.endswith("-"): return False
+        if not all(c.isalnum() and ord(c) < 128 or c in "-_" for c in label): return False
+    if len(labels) == 4 and all(l.isdigit() for l in labels):
+        return all(int(l) <= 255 for l in labels)
+    return True
+
+def parse_proxy(text):
+    text = text.strip()
+    if not text: return None
+    if "://" in text:
+        scheme, rest = text.split("://", 1)
+        scheme = scheme.lower()
+        typ = {"http": "http", "socks5": "socks5", "socks5h": "socks5", "socks": "socks5"}.get(scheme)
+        if typ is None: return None
+        rest = rest.split("/")[0].split("?")[0].split("#")[0]
+        user = pw = None
+        if "@" in rest:
+            userinfo, rest = rest.rsplit("@", 1)
+            if ":" not in userinfo: return None
+            user, pw = userinfo.split(":", 1)
+            user, pw = user or None, pw or None
+            if (user is None) != (pw is None): return None
+        if rest.startswith("["):
+            close = rest.find("]")
+            if close < 0 or not rest[close+1:].startswith(":"): return None
+            host, port_s = rest[1:close], rest[close+2:]
+        else:
+            if ":" not in rest: return None
+            host, port_s = rest.rsplit(":", 1)
+        if not port_s.isdigit(): return None
+        port = int(port_s)
+        if not valid_host(host) or not (1 <= port <= 65535): return None
+        return typ, host, port, user, pw
+    if "@" in text:
+        return parse_proxy("http://" + text)
+    parts = text.split(":", 3)
+    if len(parts) == 4 and parts[1].isdigit() and parts[2] and parts[3]:
+        host, port = parts[0], int(parts[1])
+        if not valid_host(host) or not (1 <= port <= 65535): return None
+        return "http", host, port, parts[2], parts[3]
+    return None
+
+for raw, want in [
+    ("http://user:pass@gate.example.com:8080", ("http","gate.example.com",8080,"user","pass")),
+    ("socks5://gate.example.com:1080", ("socks5","gate.example.com",1080,None,None)),
+    ("gate.example.com:8080:user:pass", ("http","gate.example.com",8080,"user","pass")),
+    ("gate.example.com:8080:user:pa:ss", ("http","gate.example.com",8080,"user","pa:ss")),
+    ("user:pass@203.0.113.10:3128", ("http","203.0.113.10",3128,"user","pass")),
+    ("https://user:pass@gate.example.com:443", None),
+    ("http://gate.example.com", None),
+    ("http://gate.example.com:99999", None),
+    ("http://999.1.1.1:8080", None),
+    ("http://user@gate.example.com:8080", None),
+    ("not a proxy", None),
+    ("", None),
+]:
+    check(f"proxy parse {raw!r}", parse_proxy(raw) == want)
+for host, want in [("gate.example.com",True),("203.0.113.10",True),("999.1.1.1",False),
+                   ("-bad.com",False),("bad..com",False),("a_b.example.com",True),
+                   ("::1",True),("host:8080",False),("http://x.com",False)]:
+    check(f"proxy host {host!r} -> {want}", valid_host(host) == want)
 
 print(f"\n{len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

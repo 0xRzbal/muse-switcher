@@ -1,10 +1,19 @@
 package com.fallahibagaskara.museswitcher
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.KeyStore
+import java.util.Locale
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Models and on-disk stores, ported from the iOS app (Models.swift,
@@ -81,7 +90,22 @@ data class MuseAccount(
     var colorHex: String,
     var cookies: MutableList<StoredCookie> = mutableListOf(),
     var createdAt: Long = System.currentTimeMillis(),
-    var lastOpenedAt: Long? = null
+    var lastOpenedAt: Long? = null,
+    /**
+     * Per-account dedicated proxy (desktop parity). Null in accounts
+     * written before this existed and in every plain cookie backup —
+     * CookieLogic.exportBackup builds its JSON by hand with no proxy
+     * field, deliberately: a backup must never carry proxy settings
+     * or credentials. The password inside is KeyStore-encrypted
+     * (ProxyPasswordCrypto), never plain text in accounts.json.
+     */
+    var proxy: AccountProxySettings? = null,
+    /**
+     * Per-account auto-approve opt-in (v1.7.6), default OFF. Local to
+     * this device: the plain cookie backup has no such field, so it
+     * never travels with an export/import.
+     */
+    var autoApprove: Boolean = false
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -91,6 +115,8 @@ data class MuseAccount(
         o.put("cookies", JSONArray().also { a -> cookies.forEach { a.put(it.toJson()) } })
         o.put("createdAt", createdAt)
         lastOpenedAt?.let { o.put("lastOpenedAt", it) }
+        proxy?.let { o.put("proxy", it.toJson()) }
+        o.put("autoApprove", autoApprove)
         return o
     }
 
@@ -110,8 +136,265 @@ data class MuseAccount(
                 colorHex = o.optString("colorHex").ifEmpty { accountPalette[0] },
                 cookies = cookies,
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                lastOpenedAt = if (o.has("lastOpenedAt")) o.optLong("lastOpenedAt") else null
+                lastOpenedAt = if (o.has("lastOpenedAt")) o.optLong("lastOpenedAt") else null,
+                proxy = o.optJSONObject("proxy")?.let { AccountProxySettings.fromJson(it) },
+                autoApprove = o.optBoolean("autoApprove", false)
             )
+        }
+    }
+}
+
+// ---- Per-account proxy (iOS Models.swift AccountProxySettings) ----
+
+enum class ProxyType(val raw: String, val label: String) {
+    HTTP("http", "HTTP"),
+    SOCKS5("socks5", "SOCKS5");
+
+    companion object {
+        fun of(s: String): ProxyType =
+            values().firstOrNull { it.raw == s.lowercase(Locale.ROOT) } ?: HTTP
+    }
+}
+
+/**
+ * One account's dedicated proxy. [passwordCipher] is the password
+ * encrypted with an AndroidKeyStore AES-GCM key (ProxyPasswordCrypto)
+ * — accounts.json never holds it in plain text, and the plain cookie
+ * backup never holds the proxy at all.
+ *
+ * Android honesty: androidx.webkit ProxyController is PROCESS-wide
+ * ("used by all WebViews in the app"), there is no per-profile proxy
+ * API. WebViewManager therefore applies the proxy of the account in
+ * use and switches it when the account in use changes; group turns
+ * whose members' proxies differ are serialised so no turn ever runs
+ * under another account's proxy. iOS, by contrast, is per data store.
+ */
+data class AccountProxySettings(
+    var enabled: Boolean,
+    var type: ProxyType,
+    var host: String,
+    var port: Int,
+    var username: String? = null,
+    var passwordCipher: String? = null
+) {
+    /** Switched on AND well-formed; malformed saved data = direct. */
+    val isActive: Boolean get() = enabled && validationError() == null
+    val hasPassword: Boolean get() = !passwordCipher.isNullOrEmpty()
+
+    fun validationError(): String? = ProxyLogic.validate(host, port, username)
+
+    /** Identity of the effective route, for change detection. */
+    val effectiveKey: String
+        get() = if (!isActive) "direct"
+        else "${type.raw}://${host.lowercase(Locale.ROOT)}:$port|${username ?: ""}"
+
+    /** Card indicator, desktop badge wording; never credentials. */
+    val badgeText: String
+        get() = if (enabled) "Dedicated proxy \u00b7 ${type.label} $host:$port"
+        else "Proxy off \u00b7 ${type.label} $host:$port"
+
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.put("enabled", enabled); o.put("type", type.raw)
+        o.put("host", host); o.put("port", port)
+        username?.let { o.put("username", it) }
+        passwordCipher?.let { o.put("passwordCipher", it) }
+        return o
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): AccountProxySettings? {
+            val host = o.optString("host")
+            if (host.isEmpty()) return null
+            return AccountProxySettings(
+                enabled = o.optBoolean("enabled"),
+                type = ProxyType.of(o.optString("type")),
+                host = host,
+                port = o.optInt("port"),
+                username = o.optString("username").ifEmpty { null },
+                passwordCipher = o.optString("passwordCipher").ifEmpty { null }
+            )
+        }
+    }
+}
+
+/** Proxy field validation + provider-string parsing, mirrored from iOS. */
+object ProxyLogic {
+
+    fun validate(host: String, port: Int, username: String?): String? {
+        val h = host.trim()
+        if (h.isEmpty()) {
+            return "Enter the proxy host \u2014 the address your provider gave you, like gate.example.com or 203.0.113.10."
+        }
+        if (!isValidHost(h)) {
+            return "\"$h\" does not look like a host. Use only the address, without http://, a port, or a path \u2014 for example gate.example.com."
+        }
+        if (port !in 1..65535) {
+            return "The port must be a number between 1 and 65535, like 8080 or 1080."
+        }
+        if (username != null && username.any { it.isWhitespace() }) {
+            return "The username cannot contain spaces. Copy it exactly as your provider gave it."
+        }
+        return null
+    }
+
+    /** Hostname labels, an IPv4 literal, or an IPv6 literal (no brackets). */
+    fun isValidHost(host: String): Boolean {
+        if (host.contains(':')) {
+            return host.length <= 45 &&
+                host.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+        }
+        if (host.length > 253) return false
+        val labels = host.split('.')
+        if (labels.isEmpty()) return false
+        for (label in labels) {
+            if (label.isEmpty() || label.length > 63) return false
+            if (label.startsWith("-") || label.endsWith("-")) return false
+            if (!label.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return false
+        }
+        if (labels.size == 4 && labels.all { l -> l.all { it.isDigit() } }) {
+            return labels.all { (it.toIntOrNull() ?: 256) <= 255 }
+        }
+        return true
+    }
+
+    /**
+     * Parses what providers hand out:
+     *   protocol://user:pass@host:port, protocol://host:port,
+     *   host:port:user:pass, user:pass@host:port (assumed HTTP).
+     * Returns settings (enabled, no password cipher yet) + the plain
+     * password separately so the caller encrypts it immediately.
+     * Parsed by hand, not java.net.URI: URI returns a null host for
+     * underscores, which real provider hostnames contain.
+     */
+    fun parse(raw: String): Pair<AccountProxySettings, String?>? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        if (text.contains("://")) {
+            val scheme = text.substringBefore("://").lowercase(Locale.ROOT)
+            val type = when (scheme) {
+                "http" -> ProxyType.HTTP
+                "socks5", "socks5h", "socks" -> ProxyType.SOCKS5
+                else -> return null
+            }
+            var rest = text.substringAfter("://")
+            rest = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+            var username: String? = null
+            var password: String? = null
+            val at = rest.lastIndexOf('@')
+            if (at >= 0) {
+                val userinfo = rest.substring(0, at)
+                rest = rest.substring(at + 1)
+                val colon = userinfo.indexOf(':')
+                if (colon < 0) return null
+                username = percentDecode(userinfo.substring(0, colon)).ifEmpty { null }
+                password = percentDecode(userinfo.substring(colon + 1)).ifEmpty { null }
+                if ((username == null) != (password == null)) return null
+            }
+            val hostPort = splitHostPort(rest) ?: return null
+            val settings = AccountProxySettings(
+                true, type, hostPort.first, hostPort.second, username)
+            if (settings.validationError() != null) return null
+            return settings to password
+        }
+        if (text.contains('@')) return parse("http://$text")
+        val parts = text.split(":", limit = 4)
+        if (parts.size == 4) {
+            val port = parts[1].toIntOrNull() ?: return null
+            if (parts[2].isEmpty() || parts[3].isEmpty()) return null
+            val settings = AccountProxySettings(
+                true, ProxyType.HTTP, parts[0], port, parts[2])
+            if (settings.validationError() != null) return null
+            return settings to parts[3]
+        }
+        return null
+    }
+
+    private fun splitHostPort(text: String): Pair<String, Int>? {
+        if (text.startsWith("[")) {
+            val close = text.indexOf(']')
+            if (close < 0) return null
+            val host = text.substring(1, close)
+            val rest = text.substring(close + 1)
+            if (!rest.startsWith(":")) return null
+            val port = rest.substring(1).toIntOrNull() ?: return null
+            return host to port
+        }
+        val colon = text.lastIndexOf(':')
+        if (colon <= 0) return null
+        val port = text.substring(colon + 1).toIntOrNull() ?: return null
+        return text.substring(0, colon) to port
+    }
+
+    /** %XX decoding only; '+' stays a plus (it is not a space here). */
+    private fun percentDecode(text: String): String {
+        if (!text.contains('%')) return text
+        val bytes = mutableListOf<Byte>()
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == '%' && i + 2 < text.length) {
+                val hex = text.substring(i + 1, i + 3).toIntOrNull(16)
+                if (hex != null) {
+                    bytes.add(hex.toByte()); i += 3; continue
+                }
+            }
+            text[i].toString().toByteArray(Charsets.UTF_8).forEach { bytes.add(it) }
+            i++
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
+    }
+}
+
+/**
+ * Proxy passwords encrypted with a hardware-backed-when-available
+ * AndroidKeyStore AES-GCM key that never leaves the keystore. Stored
+ * form is base64(iv):base64(ciphertext) in accounts.json. If the key
+ * is ever invalidated (lock-screen change on some devices), decrypt
+ * returns null and the user re-enters the password — the safe failure.
+ */
+object ProxyPasswordCrypto {
+    private const val ALIAS = "muse-switcher-proxy-passwords"
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun encrypt(plain: String): String? = try {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val body = Base64.encodeToString(
+            cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        "$iv:$body"
+    } catch (e: Exception) {
+        null
+    }
+
+    fun decrypt(stored: String?): String? {
+        if (stored.isNullOrEmpty()) return null
+        return try {
+            val parts = stored.split(":", limit = 2)
+            if (parts.size != 2) return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, key(),
+                GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP))
+            )
+            String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (e: Exception) {
+            null
         }
     }
 }
@@ -315,6 +598,32 @@ data class GroupChatGroup(
     }
 }
 
+/**
+ * One auto-approved click, for the audit log. Time + account + the
+ * button label only — never the approval card's text.
+ */
+data class AutoApproveLogEntry(
+    var id: String = newId(),
+    var accountId: String,
+    var accountName: String,
+    var at: Long,
+    var label: String
+) {
+    fun toJson(): JSONObject = JSONObject().also { o ->
+        o.put("id", id); o.put("accountId", accountId)
+        o.put("accountName", accountName); o.put("at", at); o.put("label", label)
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = AutoApproveLogEntry(
+            id = o.optString("id").ifEmpty { newId() },
+            accountId = o.optString("accountId"),
+            accountName = o.optString("accountName"),
+            at = o.optLong("at", 0L),
+            label = o.optString("label")
+        )
+    }
+}
+
 // ---- Store ----
 
 class AppStore(context: Context) {
@@ -322,6 +631,8 @@ class AppStore(context: Context) {
     val accounts = mutableListOf<MuseAccount>()
     val groups = mutableListOf<GroupChatGroup>()
     val quota = mutableMapOf<String, QuotaSnapshot>()
+    /** Audit log of auto-approved clicks (newest last, capped at 100). */
+    val autoApproveLog = mutableListOf<AutoApproveLogEntry>()
 
     init {
         readJson("accounts.json")?.optJSONArray("accounts")?.let { a ->
@@ -346,6 +657,11 @@ class AppStore(context: Context) {
         readJson("quota-cache.json")?.let { o ->
             for (key in o.keys()) o.optJSONObject(key)?.let { quota[key] = QuotaSnapshot.fromJson(it) }
         }
+        readJson("auto-approve-log.json")?.optJSONArray("entries")?.let { a ->
+            for (i in 0 until a.length()) a.optJSONObject(i)?.let {
+                autoApproveLog.add(AutoApproveLogEntry.fromJson(it))
+            }
+        }
     }
 
     fun account(id: String?): MuseAccount? = accounts.firstOrNull { it.id == id }
@@ -362,6 +678,16 @@ class AppStore(context: Context) {
     fun saveQuota() = writeJson("quota-cache.json", JSONObject().also { o ->
         for ((k, v) in quota) o.put(k, v.toJson())
     })
+
+    /** Appends drained page-side clicks to the audit log. */
+    fun appendAutoApproveLog(entries: List<AutoApproveLogEntry>) {
+        if (entries.isEmpty()) return
+        autoApproveLog.addAll(entries)
+        while (autoApproveLog.size > 100) autoApproveLog.removeAt(0)
+        writeJson("auto-approve-log.json", JSONObject().also { o ->
+            o.put("entries", JSONArray().also { a -> autoApproveLog.forEach { a.put(it.toJson()) } })
+        })
+    }
 
     /**
      * Guarded cookie mirror update (iOS AccountStore.updateCookies):

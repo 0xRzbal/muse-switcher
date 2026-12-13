@@ -32,12 +32,12 @@ import Foundation
 ///   (entries default to [], generating falls back to DOM signals), so
 ///   missing network evidence degrades detection, it does not break it.
 /// - `__museAutoApprove` / `__museScanAutoApprove` /
-///   `__museHasPendingApproval` / `__museFindAuthPrompt` — absent on iOS
-///   (no auto-approve feature). Every use in the scripts is guarded by
-///   `typeof ... === 'function'`, so they are clean no-ops. Consequence,
-///   stated plainly: if Muse pops an approval card mid-answer, iOS will
-///   not detect it as "needs auth" — the reply just stalls until timeout,
-///   and the user sees the card when they open that account.
+///   `__museHasPendingApproval` / `__museFindAuthPrompt` — installed by
+///   the per-account auto-approve watcher (WebViewManager.swift,
+///   AutoApproveScript) in every account web view. The flag is true only
+///   for accounts the user explicitly marked; for every other account
+///   the scan is a no-op and an approval card mid-answer stalls the
+///   reply until the user opens that account and clicks Allow.
 enum GroupChatScripts {
   static func jsonString<T: Encodable>(_ value: T) -> String {
     let data = (try? JSONEncoder().encode(value)) ?? Data("{}".utf8)

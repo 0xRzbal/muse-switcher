@@ -168,7 +168,12 @@ struct ContentView: View {
         if let previous = currentAccountID, previous != id {
             WebViewManager.shared.saveCookies(for: previous, into: store)
         }
-        if currentAccountID != id || currentWebView == nil {
+        // Also recreate when the manager discarded this account's
+        // view under us (proxy change, group-chat memory cleanup):
+        // currentWebView would otherwise point at a torn-down
+        // about:blank page and reopening would show it forever.
+        if currentAccountID != id || currentWebView == nil
+            || WebViewManager.shared.existingWebView(for: id) !== currentWebView {
             currentAccountID = id
             currentWebView = WebViewManager.shared.webView(for: account)
         }
@@ -193,6 +198,11 @@ struct AccountScreenView: View {
     @EnvironmentObject private var store: AccountStore
     @ObservedObject private var quota = QuotaService.shared
     @State private var showSwitcher = false
+    @State private var showAutoApproveConfirmation = false
+
+    private var autoApproveOn: Bool {
+        store.account(id: account.id)?.autoApprove ?? false
+    }
 
     var body: some View {
         MuseWebView(webView: webView)
@@ -224,6 +234,19 @@ struct AccountScreenView: View {
                         } label: {
                             Label("Reload page", systemImage: "arrow.clockwise")
                         }
+                        if autoApproveOn {
+                            Button {
+                                store.setAutoApprove(id: account.id, enabled: false)
+                            } label: {
+                                Label("Auto-approve ON — turn off", systemImage: "checkmark.shield.fill")
+                            }
+                        } else {
+                            Button {
+                                showAutoApproveConfirmation = true
+                            } label: {
+                                Label("Turn on auto-approve…", systemImage: "checkmark.shield")
+                            }
+                        }
                         Divider()
                         Button {
                             store.selectDashboard()
@@ -237,6 +260,22 @@ struct AccountScreenView: View {
             }
             .sheet(isPresented: $showSwitcher) {
                 AccountSwitcherView(currentAccountID: account.id)
+            }
+            .confirmationDialog("Turn on auto-approve?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
+                Button("Turn on for \(account.name)") {
+                    store.setAutoApprove(id: account.id, enabled: true)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("One-time tool “Allow” buttons for this account only will be clicked automatically, without waiting for you. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything ambiguous still stay manual — but detection is text-based and cannot be perfect.")
+            }
+            .task {
+                // Collect auto-approve clicks into the audit log while this
+                // account is on screen.
+                while !Task.isCancelled {
+                    WebViewManager.shared.drainAutoApproveLog(accountID: account.id)
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
             }
     }
 
@@ -404,6 +443,12 @@ struct AccountSwitcherView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if let proxy = account.proxy {
+                        Label(proxy.badgeText, systemImage: "network")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(proxy.enabled ? Color.indigo : Color.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 8)
                 if quota.refreshing.contains(account.id) {

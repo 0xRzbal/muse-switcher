@@ -14,7 +14,8 @@ struct AddAccountView: View {
     @State private var email = ""
     @State private var importText = ""
     @State private var showImporter = false
-    @State private var showCookieTutorial = false
+    @State private var activeTutorial: AddAccountTutorial?
+    @State private var proxyURL = 
     @State private var errorMessage: String?
     @State private var showError = false
 
@@ -52,6 +53,8 @@ struct AddAccountView: View {
                     Text("The name is only a label in this app, so make it easy to tell apart — for example the account's purpose.")
                 }
 
+                proxySection
+
                 if mode == 0 {
                     loginSections
                 } else {
@@ -68,10 +71,15 @@ struct AddAccountView: View {
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
                 importFile(result: result)
             }
-            .sheet(isPresented: $showCookieTutorial) {
-                CookieTutorialView()
+            .sheet(item: $activeTutorial) { tutorial in
+                switch tutorial {
+                case .cookies:
+                    CookieTutorialView()
+                case .proxy:
+                    ProxyTutorialView()
+                }
             }
-            .alert("Could not import", isPresented: $showError) {
+            .alert("Could not add account", isPresented: $showError) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
@@ -133,7 +141,7 @@ struct AddAccountView: View {
     private var importSections: some View {
         Section {
             Button {
-                showCookieTutorial = true
+                activeTutorial = .cookies
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "questionmark.circle.fill")
@@ -200,7 +208,51 @@ struct AddAccountView: View {
         }
     }
 
-    // MARK: - Actions (unchanged behavior)
+    /// Optional dedicated proxy, desktop create-account parity: set
+    /// it here and even the first sign-in leaves via the proxy,
+    /// instead of signing in from the phone's IP and switching after.
+    @ViewBuilder
+    private var proxySection: some View {
+        Section {
+            TextField("protocol://user:pass@host:port", text: $proxyURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .accessibilityLabel("Dedicated proxy address, optional")
+            Button {
+                activeTutorial = .proxy
+            } label: {
+                Label("How do I get a proxy?", systemImage: "questionmark.circle.fill")
+            }
+        } header: {
+            Text("Dedicated proxy (optional)")
+        } footer: {
+            Text("Leave empty for your normal connection. Accepts http:// or socks5:// with user:pass@host:port, or host:port:user:pass. It applies to the account created here; a multi-account backup file keeps each account proxy-free, set them afterwards from the account card. Never use a free proxy for a logged-in account.")
+        }
+    }
+
+    /// Parses the optional proxy field. Returns nil settings for an
+    /// empty field, and shows the error + returns the sentinel
+    /// `.invalid` when text was typed but does not parse, so no
+    /// account is created half-configured.
+    private enum ProxyFieldResult {
+        case none
+        case invalid
+        case parsed(AccountProxySettings, String?)
+    }
+
+    private func parsedProxyField() -> ProxyFieldResult {
+        let text = proxyURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return .none }
+        guard let parsed = AccountProxySettings.parse(text) else {
+            errorMessage = "That proxy address does not look right. Use protocol://user:pass@host:port (protocol is http or socks5) or host:port:user:pass — or clear the field to use your normal connection."
+            showError = true
+            return .invalid
+        }
+        return .parsed(parsed.settings, parsed.password)
+    }
+
+    // MARK: - Actions
 
     private func accountName() -> String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
@@ -208,7 +260,20 @@ struct AddAccountView: View {
     }
 
     private func createLoginAccount() {
-        let account = store.addAccount(name: accountName(), email: email.isEmpty ? nil : email)
+        var proxy: AccountProxySettings? = nil
+        var proxyPassword: String? = nil
+        switch parsedProxyField() {
+        case .invalid:
+            return
+        case .none:
+            break
+        case .parsed(let settings, let password):
+            proxy = settings
+            proxyPassword = password
+        }
+        let account = store.addAccount(
+            name: accountName(), email: email.isEmpty ? nil : email,
+            proxy: proxy, proxyPassword: proxyPassword)
         store.selectAccount(id: account.id)
         dismiss()
     }
@@ -220,7 +285,20 @@ struct AddAccountView: View {
             showError = true
             return
         }
-        let account = store.addAccount(name: accountName(), email: email.isEmpty ? nil : email, cookies: cookies)
+        var proxy: AccountProxySettings? = nil
+        var proxyPassword: String? = nil
+        switch parsedProxyField() {
+        case .invalid:
+            return
+        case .none:
+            break
+        case .parsed(let settings, let password):
+            proxy = settings
+            proxyPassword = password
+        }
+        let account = store.addAccount(
+            name: accountName(), email: email.isEmpty ? nil : email, cookies: cookies,
+            proxy: proxy, proxyPassword: proxyPassword)
         store.selectAccount(id: account.id)
         dismiss()
     }
@@ -253,7 +331,20 @@ struct AddAccountView: View {
             if let text = String(data: data, encoding: .utf8) {
                 let cookies = CookieSync.parseCookieInput(text)
                 if !cookies.isEmpty {
-                    let account = store.addAccount(name: accountName(), email: email.isEmpty ? nil : email, cookies: cookies)
+                    var proxy: AccountProxySettings? = nil
+                    var proxyPassword: String? = nil
+                    switch parsedProxyField() {
+                    case .invalid:
+                        return
+                    case .none:
+                        break
+                    case .parsed(let settings, let password):
+                        proxy = settings
+                        proxyPassword = password
+                    }
+                    let account = store.addAccount(
+                        name: accountName(), email: email.isEmpty ? nil : email, cookies: cookies,
+                        proxy: proxy, proxyPassword: proxyPassword)
                     store.selectAccount(id: account.id)
                     dismiss()
                     return
@@ -264,6 +355,19 @@ struct AddAccountView: View {
         case .failure:
             errorMessage = "Could not read the selected file."
             showError = true
+        }
+    }
+}
+
+/// One tutorial sheet at a time from the add-account form.
+private enum AddAccountTutorial: Identifiable {
+    case cookies
+    case proxy
+
+    var id: String {
+        switch self {
+        case .cookies: return "cookies"
+        case .proxy: return "proxy"
         }
     }
 }

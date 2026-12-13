@@ -1,6 +1,7 @@
 package com.fallahibagaskara.museswitcher
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Context
 import android.app.DownloadManager
@@ -16,6 +17,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.RenderProcessGoneDetail
@@ -26,20 +28,32 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.CookieManagerCompat
 import androidx.webkit.Profile
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.net.Authenticator
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.PasswordAuthentication
+import java.net.Proxy
+import java.net.URL
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -76,6 +90,8 @@ class WebViewManager(
         const val BLOB_MAX_BYTES = 200L * 1024 * 1024
         /** No chunk for this long = dead page; abort and clean up. */
         const val BLOB_TIMEOUT_MS = 5 * 60_000L
+        /** Serialises temporary-Authenticator installs (proxy test/download). */
+        private val PROXY_AUTH_LOCK = Any()
 
         /**
          * Blob capture, installed at document start (see newAccountWebView).
@@ -209,6 +225,35 @@ class WebViewManager(
             val ext = path.substringAfterLast('.', "")
             return ext in DOWNLOAD_EXTENSIONS
         }
+        /**
+         * Media that belongs in the gallery, not just Download:
+         * images go to Pictures/Muse Switcher (MediaStore.Images),
+         * videos to Movies/Muse Switcher (MediaStore.Video) — the
+         * Android counterpart of iOS saving to Photos. Everything
+         * else (ZIP, PDF, SVG, …) stays in Download as before.
+         */
+        val IMAGE_EXTENSIONS = setOf(
+            "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"
+        )
+        val VIDEO_EXTENSIONS = setOf("mp4", "mov", "m4v", "webm")
+        val MIME_FOR_EXTENSION = mapOf(
+            "png" to "image/png", "jpg" to "image/jpeg", "jpeg" to "image/jpeg",
+            "gif" to "image/gif", "webp" to "image/webp", "heic" to "image/heic",
+            "heif" to "image/heif", "bmp" to "image/bmp", "tif" to "image/tiff",
+            "tiff" to "image/tiff", "mp4" to "video/mp4", "mov" to "video/quicktime",
+            "m4v" to "video/x-m4v", "webm" to "video/webm",
+            "zip" to "application/zip", "pdf" to "application/pdf"
+        )
+        fun extensionOf(nameOrPath: String?): String {
+            val last = nameOrPath?.substringAfterLast('/')?.substringAfterLast('\\')
+                ?: return ""
+            val dot = last.lastIndexOf('.')
+            return if (dot > 0) last.substring(dot + 1).lowercase(Locale.ROOT) else ""
+        }
+        fun isMediaUrl(url: Uri): Boolean {
+            val ext = extensionOf(url.path)
+            return ext in IMAGE_EXTENSIONS || ext in VIDEO_EXTENSIONS
+        }
         /** Live manual-switch WebViews kept at most; group waves are protected. */
         const val MAX_CACHED = 4
         /**
@@ -272,23 +317,272 @@ class WebViewManager(
     private val lastUsed = mutableMapOf<String, Long>()
     private val ready = mutableSetOf<String>()
 
+    // ---- Per-account proxy, Android-global reality ----
+    // androidx.webkit ProxyController is process-wide: its config is
+    // "used by all WebViews in the app" and there is no per-profile
+    // proxy API (Profile has cookies/storage, no network route). So
+    // the proxy that is applied is the proxy of the account currently
+    // in use, switched (and awaited) before that account loads or
+    // sends, and group turns with differing proxies are serialised
+    // by GroupEngine's permit. [appliedProxyKey] is the route the
+    // process is on right now (null = not applied yet this process,
+    // "direct" = override cleared); [loadedProxyKey] is the route
+    // each account's live page was loaded under, so a page loaded
+    // under another account's proxy is reloaded before use.
+    private var appliedProxyKey: String? = null
+    private var appliedProxyAccountId: String? = null
+    private var appliedProxySettings: AccountProxySettings? = null
+    private val loadedProxyKey = mutableMapOf<String, String>()
+    private val proxyAuthAttempts = mutableMapOf<String, Int>()
+
+    fun proxySupported(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+
+    /** The route [account] should be on: its proxy key, or "direct". */
+    fun effectiveProxyKey(account: MuseAccount): String =
+        account.proxy?.effectiveKey ?: "direct"
+
+    fun appliedProxyKey(): String? = appliedProxyKey
+
+    /** True when [accountId]'s live page was loaded under its own route. */
+    fun proxyRouteReady(accountId: String): Boolean {
+        val account = store.account(accountId) ?: return false
+        val key = effectiveProxyKey(account)
+        return appliedProxyKey == key && loadedProxyKey[accountId] == key
+    }
+
+    /**
+     * Applies [account]'s proxy (or clears the override for a direct
+     * account) and WAITS for ProxyController's listener, because the
+     * docs are explicit that connections are not guaranteed to use
+     * the new setting until it fires — loading before that is how a
+     * request leaks out on the previous account's proxy or direct.
+     * Returns false only when a wanted proxy could not be applied
+     * (unsupported WebView or timeout); callers must not load then.
+     * No fallback rule is ever added: a dead proxy fails the load
+     * instead of silently using the phone's real IP.
+     */
+    suspend fun prepareProxyFor(account: MuseAccount): Boolean {
+        val settings = account.proxy?.takeIf { it.isActive }
+        val key = settings?.effectiveKey ?: "direct"
+        if (appliedProxyKey == key) {
+            appliedProxyAccountId = account.id
+            appliedProxySettings = settings
+            return true
+        }
+        if (!proxySupported()) {
+            // Direct accounts still work; a wanted proxy honestly
+            // cannot be honoured on this WebView.
+            if (settings == null) {
+                appliedProxyKey = key
+                appliedProxyAccountId = account.id
+                appliedProxySettings = null
+                return true
+            }
+            Log.d(NAV_TAG, "decision=proxy-unsupported")
+            return false
+        }
+        val executor = Executor { runnable -> runnable.run() }
+        val applied = withTimeoutOrNull(5_000) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val listener = Runnable { if (cont.isActive) cont.resume(true) }
+                try {
+                    if (settings == null) {
+                        ProxyController.getInstance().clearProxyOverride(executor, listener)
+                    } else {
+                        val host = if (settings.host.contains(':')) {
+                            "[${settings.host}]"
+                        } else settings.host
+                        val rule = "${settings.type.raw}://$host:${settings.port}"
+                        val config = ProxyConfig.Builder().addProxyRule(rule).build()
+                        ProxyController.getInstance().setProxyOverride(config, executor, listener)
+                    }
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+        } ?: false
+        if (applied) {
+            appliedProxyKey = key
+            appliedProxyAccountId = account.id
+            appliedProxySettings = settings
+            Log.d(NAV_TAG, "decision=proxy-applied type=${settings?.type?.raw ?: "direct"}")
+        } else {
+            Log.d(NAV_TAG, "decision=proxy-apply-failed")
+        }
+        return applied
+    }
+
+    /**
+     * After a proxy save: the account's live page (if any) was loaded
+     * under the old route, so forget its loaded key — the next open
+     * reloads it under the new one. If this account owns the applied
+     * route right now, re-apply immediately so background quota reads
+     * do not keep using the old proxy.
+     */
+    fun onProxySaved(account: MuseAccount) {
+        loadedProxyKey.remove(account.id)
+        proxyAuthAttempts.remove(account.id)
+        if (appliedProxyAccountId == account.id) {
+            appliedProxyKey = null
+            scope.launch { prepareProxyFor(account) }
+        }
+    }
+
+    /** Desktop-parity "Test connection" for the entered settings. */
+    suspend fun testProxy(settings: AccountProxySettings, password: String?): String {
+        val start = System.currentTimeMillis()
+        return try {
+            val code = withContext(Dispatchers.IO) {
+                val connection = openProxiedConnection(
+                    URL(MUSE_URL), settings, password, "HEAD")
+                try {
+                    connection.responseCode
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            val ms = System.currentTimeMillis() - start
+            "Proxy reachable \u00b7 $ms ms (HTTP $code)"
+        } catch (e: Exception) {
+            val ms = System.currentTimeMillis() - start
+            "Proxy unavailable (${e.message ?: e.javaClass.simpleName}, took $ms ms)"
+        }
+    }
+
+    /**
+     * Opens an HttpURLConnection through [settings] (used by the
+     * proxy test and by non-blob downloads, which DownloadManager
+     * would otherwise fetch direct, bypassing the WebView proxy).
+     * Credentials go through a temporary Authenticator that only
+     * answers challenges from this proxy host — never a website —
+     * and is restored afterwards under a lock, so the proxy password
+     * cannot be offered anywhere else.
+     */
+    private fun openProxiedConnection(
+        url: URL,
+        settings: AccountProxySettings,
+        password: String?,
+        method: String,
+        headers: Map<String, String> = emptyMap()
+    ): HttpURLConnection {
+        val proxyType = if (settings.type == ProxyType.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP
+        val proxy = Proxy(proxyType, InetSocketAddress(settings.host, settings.port))
+        val username = settings.username.orEmpty()
+        val pass = password.orEmpty()
+        // Authenticator.getDefault() is not in the Android SDK, and
+        // this app never installs a default authenticator anywhere
+        // else, so restoring means clearing it again.
+        val connection = synchronized(PROXY_AUTH_LOCK) {
+            if (username.isNotEmpty() && pass.isNotEmpty()) {
+                Authenticator.setDefault(object : Authenticator() {
+                    override fun getPasswordAuthentication(): PasswordAuthentication? {
+                        return if (requestorType == Authenticator.RequestorType.PROXY &&
+                            requestingHost?.equals(settings.host, ignoreCase = true) == true
+                        ) {
+                            PasswordAuthentication(username, pass.toCharArray())
+                        } else null
+                    }
+                })
+            }
+            try {
+                (url.openConnection(proxy) as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                    headers.forEach { (name, value) -> setRequestProperty(name, value) }
+                    // Force the CONNECT / SOCKS handshake now, while
+                    // the temporary Authenticator is still installed.
+                    connect()
+                }
+            } finally {
+                Authenticator.setDefault(null)
+            }
+        }
+        return connection
+    }
+
     fun profile(accountId: String): Profile =
         ProfileStore.getInstance().getOrCreateProfile(accountId)
 
     fun existing(accountId: String): WebView? = webViews[accountId]
     fun liveIds(): List<String> = webViews.keys.toList()
 
+    /** Flips the auto-approve flag in the account's live page. */
+    fun applyAutoApprove(accountId: String, enabled: Boolean) {
+        webViews[accountId]?.evaluateJavascript(
+            "window.__museAutoApprove = ${if (enabled) "true" else "false"};", null)
+    }
+
+    /**
+     * Drains the page-side auto-approve click queue into the audit log.
+     * Entries carry time + button label only; the account is added here.
+     */
+    fun drainAutoApproveLog(accountId: String) {
+        val view = webViews[accountId] ?: return
+        val account = store.account(accountId) ?: return
+        if (!account.autoApprove) return
+        val js = "JSON.stringify((typeof window.__museAutoApproveDrainLog === 'function') " +
+            "? window.__museAutoApproveDrainLog() : [])"
+        scope.launch {
+            val raw = view.evalJs(js) ?: return@launch
+            val text = JsResult.asString(raw) ?: return@launch
+            val arr = try { org.json.JSONArray(text) } catch (e: Exception) { return@launch }
+            if (arr.length() == 0) return@launch
+            val entries = mutableListOf<AutoApproveLogEntry>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                entries.add(AutoApproveLogEntry(
+                    accountId = accountId,
+                    accountName = account.name,
+                    at = item.optLong("at", System.currentTimeMillis()),
+                    label = item.optString("label", "Allow").take(32)
+                ))
+            }
+            store.appendAutoApproveLog(entries)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun webView(account: MuseAccount): WebView {
-        webViews[account.id]?.let {
+        webViews[account.id]?.let { existing ->
             lastUsed[account.id] = System.currentTimeMillis()
-            return it
+            // The process-wide proxy may currently be another
+            // account's. Switch it back (awaited) and, if this page
+            // was loaded under a different route, reload it — its
+            // existing connections/websocket belong to the old exit
+            // IP. Same route = no reload, switching stays instant.
+            scope.launch {
+                if (webViews[account.id] !== existing) return@launch
+                val key = effectiveProxyKey(account)
+                if (!prepareProxyFor(account)) {
+                    toastOnMain(
+                        "This account's proxy could not be applied on this device, " +
+                            "so its page was not loaded. Check the proxy settings.")
+                    existing.stopLoading()
+                    return@launch
+                }
+                if (webViews[account.id] === existing &&
+                    loadedProxyKey[account.id] != key && existing.url != null
+                ) {
+                    loadedProxyKey[account.id] = key
+                    existing.stopLoading()
+                    existing.reload()
+                } else if (loadedProxyKey[account.id] == null) {
+                    loadedProxyKey[account.id] = key
+                }
+            }
+            return existing
         }
         val view = newAccountWebView(account.id)
         webViews[account.id] = view
         lastUsed[account.id] = System.currentTimeMillis()
         evictIfNeeded(keep = account.id)
         scope.launch {
+            // Proxy first, awaited: the first request (sign-in
+            // included) must already leave via this account's route.
+            val routeOk = prepareProxyFor(account)
             // Seed only cookies MISSING from the profile (a live, possibly
             // rotated session is never overwritten by the mirror), then load.
             val live = readProfileCookies(account.id, includeMirrorUrls = true)
@@ -299,7 +593,16 @@ class WebViewManager(
             if (missing.isNotEmpty()) importCookies(account.id, missing)
             if (webViews[account.id] === view) {
                 ready.add(account.id)
-                if (view.url == null) view.loadUrl(MUSE_URL)
+                if (view.url == null) {
+                    if (routeOk) {
+                        loadedProxyKey[account.id] = effectiveProxyKey(account)
+                        view.loadUrl(MUSE_URL)
+                    } else {
+                        toastOnMain(
+                            "This account's proxy could not be applied on this device, " +
+                                "so its page was not loaded. Check the proxy settings.")
+                    }
+                }
             }
         }
         return view
@@ -314,7 +617,7 @@ class WebViewManager(
      * can only ever share the profile of the account that opened it.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun newAccountWebView(accountId: String): WebView {
+    private fun newAccountWebView(accountId: String, isPopup: Boolean = false): WebView {
         val profile = profile(accountId)
         val view = WebView(context)
         // Before settings, clients, scripts or any load: bind the profile.
@@ -340,6 +643,17 @@ class WebViewManager(
             // The script itself also refuses non-muse.ai / non-https pages.
             WebViewCompat.addDocumentStartJavaScript(
                 view, scripts.quota,
+                setOf("https://muse.ai", "https://*.muse.ai")
+            )
+            // Auto-approve watcher with THIS account's opt-in baked in.
+            // Login popups never auto-approve. Toggling the setting later
+            // flips the flag live (applyAutoApprove) and every page finish
+            // re-applies the stored value, so a stale baked-in value can
+            // never outlive a toggle.
+            val autoApproveOn = !isPopup &&
+                (store.account(accountId)?.autoApprove ?: false)
+            WebViewCompat.addDocumentStartJavaScript(
+                view, scripts.autoApprove(autoApproveOn),
                 setOf("https://muse.ai", "https://*.muse.ai")
             )
             // Blob capture BEFORE any page script can create a download
@@ -375,7 +689,47 @@ class WebViewManager(
             // page context that created it (main view or popup alike).
             startDownload(accountId, view, url, userAgent, contentDisposition, mimeType)
         }
+        // Long-press an image to save it, like iOS's "Save to Photos".
+        // WebView has no built-in image context menu, so without this
+        // a hold on a chat image did nothing. Only an image hit is
+        // consumed; every other long-press (text selection, links)
+        // falls through untouched. Saving reuses startDownload, so
+        // http(s) images keep this account's profile cookies and
+        // blob:/data: images take the captured-blob path.
+        view.setOnLongClickListener {
+            val hit = view.hitTestResult
+            val imageUrl = hit.extra
+            if ((hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+                    hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                !imageUrl.isNullOrEmpty()
+            ) {
+                showSaveImageDialog(accountId, view, imageUrl)
+                true
+            } else {
+                false
+            }
+        }
         return view
+    }
+
+    private fun showSaveImageDialog(accountId: String, view: WebView, imageUrl: String) {
+        try {
+            AlertDialog.Builder(context)
+                .setTitle("Save image?")
+                .setMessage("Save this image to the gallery (Pictures/Muse Switcher)?")
+                .setPositiveButton("Save") { _, _ ->
+                    startDownload(
+                        accountId, view, imageUrl,
+                        view.settings.userAgentString, null,
+                        MIME_FOR_EXTENSION[extensionOf(Uri.parse(imageUrl).path)]
+                    )
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } catch (e: Exception) {
+            // Activity finishing / dialog refused: never crash on a hold.
+            toastOnMain("Could not show the save dialog")
+        }
     }
 
     private fun startDownload(
@@ -407,16 +761,39 @@ class WebViewManager(
             toast("Download failed: unsupported link")
             return
         }
-        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val (fileName, mime) = normalizedNameMime(
+            sanitizeFileName(URLUtil.guessFileName(url, contentDisposition, mimeType)),
+            mimeType)
+        // Gallery for media, Download for everything else (ZIP path
+        // unchanged). DownloadManager indexes Pictures/Movies into
+        // the gallery on Android 10+ with no storage permission.
+        val ext = extensionOf(fileName)
+        val (directory, subPath) = when (ext) {
+            in IMAGE_EXTENSIONS ->
+                Environment.DIRECTORY_PICTURES to "Muse Switcher/$fileName"
+            in VIDEO_EXTENSIONS ->
+                Environment.DIRECTORY_MOVIES to "Muse Switcher/$fileName"
+            else -> Environment.DIRECTORY_DOWNLOADS to fileName
+        }
+        val proxySettings = store.account(accountId)?.proxy?.takeIf { it.isActive }
+        if (proxySettings != null) {
+            // DownloadManager is a system process: it would fetch
+            // this direct, bypassing the account's proxy and leaking
+            // the real IP with the account's cookies attached. Fetch
+            // it ourselves through the proxy instead. (Chat
+            // attachments are blob: and already travel in-page.)
+            startProxiedDownload(
+                accountId, url, userAgent, fileName, mime, directory, proxySettings)
+            return
+        }
         try {
             val request = DownloadManager.Request(uri)
                 .setTitle(fileName)
                 .setDescription("Muse Switcher")
                 .setNotificationVisibility(
                     DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(
-                    Environment.DIRECTORY_DOWNLOADS, fileName)
-                .setMimeType(mimeType)
+                .setDestinationInExternalPublicDir(directory, subPath)
+                .setMimeType(mime)
             if (!userAgent.isNullOrEmpty()) request.addRequestHeader("User-Agent", userAgent)
             // This account's profile cookies only (see listener comment).
             val cookies = try {
@@ -450,6 +827,87 @@ class WebViewManager(
     // Android 8/9, where public Download would need a storage
     // permission this app deliberately does not ask for).
 
+    /**
+     * Non-blob download for a proxied account, streamed through the
+     * account's proxy into the same Download destination the blob
+     * path uses. Cookies come from this account's profile only.
+     */
+    private fun startProxiedDownload(
+        accountId: String,
+        url: String,
+        userAgent: String?,
+        fileName: String,
+        mimeType: String?,
+        directory: String,
+        settings: AccountProxySettings
+    ) {
+        val session = BlobSession(
+            token = UUID.randomUUID().toString(),
+            fallbackName = sanitizeFileName(fileName),
+            fallbackMime = mimeType
+        )
+        session.fileName = session.fallbackName
+        synchronized(blobSessions) { blobSessions[session.token] = session }
+        toastOnMain("Downloading ${session.fileName} via this account's proxy\u2026")
+        scope.launch(Dispatchers.IO) {
+            try {
+                val headers = mutableMapOf<String, String>()
+                if (!userAgent.isNullOrEmpty()) headers["User-Agent"] = userAgent
+                val cookies = try {
+                    profile(accountId).cookieManager.getCookie(url)
+                } catch (e: Exception) { null }
+                if (!cookies.isNullOrEmpty()) headers["Cookie"] = cookies
+                val password = ProxyPasswordCrypto.decrypt(settings.passwordCipher)
+                val connection = openProxiedConnection(
+                    URL(url), settings, password, "GET", headers)
+                try {
+                    val code = connection.responseCode
+                    if (code !in 200..299) {
+                        abortBlobSession(session, "Download failed: HTTP $code")
+                        return@launch
+                    }
+                    val opened = synchronized(session) {
+                        session.begun = true
+                        try { openBlobOutput(session, mimeType, directory) } catch (e: Exception) { false }
+                    }
+                    if (!opened) {
+                        abortBlobSession(
+                            session, "Download failed: could not create ${session.fileName}")
+                        return@launch
+                    }
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            synchronized(session) {
+                                if (session.writtenBytes + read > BLOB_MAX_BYTES) {
+                                    throw IllegalStateException("too large")
+                                }
+                                session.output?.write(buffer, 0, read)
+                                session.writtenBytes += read
+                                session.lastActivityAt = System.currentTimeMillis()
+                            }
+                        }
+                    }
+                    synchronized(session) { session.totalBytes = session.writtenBytes }
+                    BlobDownloadBridge().finish(session.token)
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (e: Exception) {
+                abortBlobSession(
+                    session,
+                    if (e.message == "too large") {
+                        "File is too large to download in-app. Open the chat on desktop to save it."
+                    } else {
+                        "Download failed via this account's proxy: " +
+                            (e.message ?: e.javaClass.simpleName)
+                    })
+            }
+        }
+    }
+
     private class BlobSession(
         val token: String,
         val fallbackName: String,
@@ -461,6 +919,8 @@ class WebViewManager(
         var output: OutputStream? = null
         var mediaUri: Uri? = null
         var file: File? = null
+        /** Where the finished file landed, for the Saved toast. */
+        var savedWhere: String = "in the Download folder"
         var begun: Boolean = false
         @Volatile var lastActivityAt: Long = System.currentTimeMillis()
     }
@@ -641,26 +1101,54 @@ class WebViewManager(
         return "$base ($n)$ext"
     }
 
-    private fun openBlobOutput(session: BlobSession, mimeType: String?): Boolean {
+    /**
+     * Opens the destination for a streamed download. [directory] is
+     * the same Environment directory the DownloadManager path would
+     * use (Pictures/Movies for media, Downloads otherwise) so a
+     * proxied download lands exactly where a direct one would; the
+     * blob path keeps the Downloads default.
+     */
+    private fun openBlobOutput(
+        session: BlobSession,
+        mimeType: String?,
+        directory: String = Environment.DIRECTORY_DOWNLOADS
+    ): Boolean {
         val resolver = context.contentResolver
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = when (directory) {
+                Environment.DIRECTORY_PICTURES -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                Environment.DIRECTORY_MOVIES -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            }
+            val relativePath = when (directory) {
+                Environment.DIRECTORY_PICTURES ->
+                    Environment.DIRECTORY_PICTURES + "/Muse Switcher"
+                Environment.DIRECTORY_MOVIES ->
+                    Environment.DIRECTORY_MOVIES + "/Muse Switcher"
+                else -> Environment.DIRECTORY_DOWNLOADS
+            }
+            session.savedWhere = when (directory) {
+                Environment.DIRECTORY_PICTURES -> "in the gallery (Pictures/Muse Switcher)"
+                Environment.DIRECTORY_MOVIES -> "in the gallery (Movies/Muse Switcher)"
+                else -> "in the Download folder"
+            }
             session.fileName = uniqueFileName(session.fileName) { candidate ->
                 try {
                     resolver.query(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                        arrayOf(MediaStore.Downloads._ID),
-                        "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
                         arrayOf(candidate), null
                     )?.use { it.moveToFirst() } ?: false
                 } catch (e: Exception) { false }
             }
             val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, session.fileName)
-                if (!mimeType.isNullOrEmpty()) put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                put(MediaStore.Downloads.IS_PENDING, 1)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, session.fileName)
+                if (!mimeType.isNullOrEmpty()) put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            val uri = resolver.insert(collection, values)
                 ?: return false
             session.mediaUri = uri
             session.output = resolver.openOutputStream(uri) ?: run {
@@ -787,8 +1275,8 @@ class WebViewManager(
                 }
                 synchronized(blobSessions) { blobSessions.remove(session.token) }
                 Log.d(NAV_TAG, "decision=blob-download-finished bytes=${session.writtenBytes}")
-                val where = if (session.mediaUri != null) "in the Download folder"
-                    else "in Files › Android/data › Muse Switcher › Download"
+                val where = if (session.mediaUri != null) session.savedWhere
+                    else "in Files \u203a Android/data \u203a Muse Switcher \u203a Download"
                 toastOnMain("Saved ${session.fileName} $where")
             }
         }
@@ -823,7 +1311,7 @@ class WebViewManager(
      */
     private fun createPopup(accountId: String): WebView {
         closePopup(accountId) // at most one popup per account; replace, don't stack
-        val popup = newAccountWebView(accountId)
+        val popup = newAccountWebView(accountId, isPopup = true)
         popups[accountId] = popup
         return popup
     }
@@ -851,6 +1339,8 @@ class WebViewManager(
     /** Drops the WebView from memory; the profile (the login) is untouched. */
     fun discard(accountId: String) {
         closePopup(accountId) // a popup must never outlive its account's view
+        loadedProxyKey.remove(accountId)
+        proxyAuthAttempts.remove(accountId)
         val view = webViews.remove(accountId) ?: return
         ready.remove(accountId)
         lastUsed.remove(accountId)
@@ -871,6 +1361,19 @@ class WebViewManager(
     fun purgeAccount(accountId: String) {
         authArmed.remove(accountId)
         discard(accountId)
+        if (appliedProxyAccountId == accountId) {
+            // The deleted account owned the process route; clear it
+            // so nothing keeps leaving via its proxy.
+            appliedProxyKey = null
+            appliedProxyAccountId = null
+            appliedProxySettings = null
+            if (proxySupported()) {
+                try {
+                    ProxyController.getInstance().clearProxyOverride(
+                        Executor { it.run() }, Runnable { })
+                } catch (e: Exception) { /* next prepare re-applies */ }
+            }
+        }
         try {
             val p = ProfileStore.getInstance().getProfile(accountId)
             p?.cookieManager?.removeAllCookies(null)
@@ -1091,6 +1594,43 @@ class WebViewManager(
             return true
         }
 
+        /**
+         * HTTP proxy authentication (407). ProxyConfig rules carry
+         * only [scheme://]host[:port] — no credentials — so Chromium
+         * challenges here and the account's username/password are
+         * answered ONLY when the challenging host is exactly the
+         * applied proxy's host. Answering any other host would hand
+         * the proxy password to a website doing basic auth. SOCKS5
+         * username/password is not supported by Chromium at all
+         * (documented upstream), so no challenge ever arrives for it;
+         * the proxy form warns about that and suggests the provider's
+         * HTTP endpoint or IP whitelist instead.
+         */
+        override fun onReceivedHttpAuthRequest(
+            view: WebView?,
+            handler: HttpAuthHandler?,
+            host: String?,
+            realm: String?
+        ) {
+            val settings = appliedProxySettings
+            val username = settings?.username
+            val attempts = (proxyAuthAttempts[accountId] ?: 0) + 1
+            proxyAuthAttempts[accountId] = attempts
+            if (settings != null && settings.isActive &&
+                settings.type == ProxyType.HTTP &&
+                !username.isNullOrEmpty() &&
+                host != null && host.equals(settings.host, ignoreCase = true) &&
+                attempts <= 10
+            ) {
+                val password = ProxyPasswordCrypto.decrypt(settings.passwordCipher)
+                if (!password.isNullOrEmpty()) {
+                    handler?.proceed(username, password)
+                    return
+                }
+            }
+            handler?.cancel()
+        }
+
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             // No ejection backstop any more: the popup's first
             // window.open() URL may bypass shouldOverrideUrlLoading, and
@@ -1139,12 +1679,19 @@ class WebViewManager(
                 return
             }
             if (view == null || webViews[accountId] !== view) return
+            proxyAuthAttempts.remove(accountId)
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 // Old WebView without document-start scripts: inject late.
                 // The quota runtime's fetch hook may miss early traffic, so
                 // quota can stay blank there — degraded, never invented.
                 view.evaluateJavascript(scripts.quota, null)
+                view.evaluateJavascript(
+                    scripts.autoApprove(store.account(accountId)?.autoApprove ?: false), null)
             }
+            // Re-apply the stored opt-in (document-start may carry a value
+            // baked in before a toggle) and collect queued clicks.
+            applyAutoApprove(accountId, store.account(accountId)?.autoApprove ?: false)
+            drainAutoApproveLog(accountId)
             scope.launch {
                 delay(2000)
                 if (webViews[accountId] === view && accountId in ready) syncMirror(accountId)

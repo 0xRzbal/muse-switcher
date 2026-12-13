@@ -14,7 +14,7 @@ use crate::group_engine::{
 use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
-  AccountPageError, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
+  AccountPageError, AutoApproveLogEntry, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
   MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
@@ -187,6 +187,7 @@ impl AppManager {
       update_state: st.update_state.clone(),
       downloads: st.downloads.clone(),
       relay_state: st.relay_state.clone(),
+      auto_approve_log: st.store.auto_approve_log.clone(),
     }
   }
 
@@ -688,8 +689,14 @@ impl AppManager {
         return;
       };
       let auto_pl = st.store.plugins.iter().find(|p| p.id == "builtin-auto-approve");
-      let auto_enabled =
-        st.store.settings.auto_approve || auto_pl.map(|p| p.enabled).unwrap_or(false);
+      // Per-account opt-in only (v1.7.6): the flag follows THIS account.
+      let auto_enabled = st
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .map(|a| a.auto_approve)
+        .unwrap_or(false);
       let cooldown_ms = auto_pl
         .and_then(|p| p.config.get("cooldownMs"))
         .and_then(|v| v.as_i64())
@@ -874,6 +881,75 @@ impl AppManager {
     }
   }
 
+  /// Drains the page-side auto-approve click queue into the audit log.
+  /// Entries carry time + button label only; the account is added here.
+  pub async fn drain_auto_approve_log(&self, app: &AppHandle, account_id: &str) {
+    let label = {
+      let st = self.inner.lock().await;
+      let marked = st
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .map(|a| a.auto_approve)
+        .unwrap_or(false);
+      if !marked {
+        return;
+      }
+      match st.warm_pool.get(account_id) {
+        Some(e) if e.ready => e.webview_label.clone(),
+        _ => return,
+      }
+    };
+    let Some(wv) = app.get_webview(&label) else {
+      return;
+    };
+    let js = "JSON.stringify((typeof window.__museAutoApproveDrainLog === 'function') ? window.__museAutoApproveDrainLog() : [])";
+    let Some(val) = Self::eval_json(&wv, js).await else {
+      return;
+    };
+    // eval_json returns the JS string value; it holds a JSON array.
+    let items: Vec<Value> = match val.as_str() {
+      Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
+      None => val.as_array().cloned().unwrap_or_default(),
+    };
+    if items.is_empty() {
+      return;
+    }
+    {
+      let mut st = self.inner.lock().await;
+      let alias = st
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.id == account_id)
+        .map(|a| a.alias.clone())
+        .unwrap_or_else(|| account_id.to_string());
+      for item in &items {
+        let at = item.get("at").and_then(|v| v.as_i64()).unwrap_or_else(now_ms);
+        let lbl: String = item
+          .get("label")
+          .and_then(|v| v.as_str())
+          .unwrap_or("Allow")
+          .chars()
+          .take(32)
+          .collect();
+        st.store.auto_approve_log.push(AutoApproveLogEntry {
+          id: uuid::Uuid::new_v4().to_string(),
+          account_id: account_id.to_string(),
+          alias: alias.clone(),
+          at_ms: at,
+          label: lbl,
+        });
+      }
+      let len = st.store.auto_approve_log.len();
+      if len > 100 {
+        st.store.auto_approve_log.drain(0..len - 100);
+      }
+    }
+    self.persist_and_emit(app).await;
+  }
+
   pub async fn probe_background_bot_status(&self, app: &AppHandle, account_id: &str) {
     let label = {
       let st = self.inner.lock().await;
@@ -932,11 +1008,16 @@ impl AppManager {
             .collect();
           (fg, bgs)
         };
+        let mut drain_ids: Vec<String> = bg_ids.clone();
         if let Some(id) = fg {
+          drain_ids.push(id.clone());
           mgr_probe.probe_account_view(&app_probe, &id).await;
         }
         for bg in bg_ids {
           mgr_probe.probe_background_bot_status(&app_probe, &bg).await;
+        }
+        for id in drain_ids {
+          mgr_probe.drain_auto_approve_log(&app_probe, &id).await;
         }
       }
     });
@@ -1076,6 +1157,7 @@ impl AppManager {
           .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
           .unwrap_or_default();
         let pinned = arg0.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+        let auto_approve = arg0.get("autoApprove").and_then(|v| v.as_bool()).unwrap_or(false);
         let ck_raw = arg0.get("cookieText").and_then(|v| v.as_str()).unwrap_or("").trim();
         let cookies = if ck_raw.is_empty() { vec![] } else { parse_cookie_input(ck_raw)? };
         let email_hint = if cookies.is_empty() { None } else { extract_email_hint_from_cookies(&cookies) };
@@ -1115,6 +1197,7 @@ impl AppManager {
             pinned,
             tags,
             email_locked: false,
+            auto_approve,
           });
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
@@ -1181,6 +1264,9 @@ impl AppManager {
           if let Some(pin) = arg0.get("pinned").and_then(|v| v.as_bool()) {
             st.store.accounts[idx].pinned = pin;
           }
+          if let Some(aa) = arg0.get("autoApprove").and_then(|v| v.as_bool()) {
+            st.store.accounts[idx].auto_approve = aa;
+          }
           if arg0.get("proxyUrl").is_some() {
             let np = normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?;
             if st.store.accounts[idx].proxy_url != np {
@@ -1206,6 +1292,7 @@ impl AppManager {
             st.store.accounts[idx].cookie_expires_at_ms = exp;
             st.store.accounts[idx].cookie_session_only = sess;
             st.store.accounts[idx].auth_state = "authenticated".into();
+            st.store.accounts[idx].auto_approve = false;
             if st.store.accounts[idx].email.is_none() {
               st.store.accounts[idx].email = extract_email_hint_from_cookies(&parsed);
             }
@@ -1227,6 +1314,7 @@ impl AppManager {
             self.inject_cookies_via_js(app, &id, &imported_cookies).await;
           }
         }
+        self.sync_plugins_to_account(app, &id).await;
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
@@ -1310,6 +1398,7 @@ impl AppManager {
             a.quota_percent = None;
             a.quota_detail = None;
             a.auth_state = "logged_out".into();
+            a.auto_approve = false;
             a.cookie_expires_at_ms = None;
             a.cookie_session_only = false;
           }
@@ -2073,8 +2162,10 @@ impl AppManager {
           let mut st = self.inner.lock().await;
           let pl = st.store.plugins.iter_mut().find(|p| p.id == pid).ok_or("插件不存在")?;
           pl.enabled = en;
+          // Auto-approve is per-account opt-in; this toggle enables nothing.
           if pid == "builtin-auto-approve" {
-            st.store.settings.auto_approve = en;
+            st.store.settings.auto_approve = false;
+            pl.enabled = false;
           }
           for sk in &mut st.store.skills {
             if sk.plugin_id.as_deref() == Some(pid) {
@@ -2247,11 +2338,9 @@ impl AppManager {
           if let Some(m) = arg0.get("minimizeToTray").and_then(|v| v.as_bool()) {
             st.store.settings.minimize_to_tray = m;
           }
-          if let Some(a) = arg0.get("autoApprove").and_then(|v| v.as_bool()) {
-            st.store.settings.auto_approve = a;
-            if let Some(p) = st.store.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
-              p.enabled = a;
-            }
+          // Legacy global autoApprove is retired (per-account opt-in only).
+          if arg0.get("autoApprove").is_some() {
+            st.store.settings.auto_approve = false;
           }
           if let Some(lim) = arg0.get("sameProxyWarmLimit").and_then(|v| v.as_i64()) {
             let c = lim.clamp(1, MAX_WARM_VIEWS as i64) as i32;
@@ -2404,6 +2493,7 @@ impl AppManager {
                 pinned: false,
                 tags: vec![],
                 email_locked: false,
+                auto_approve: false,
               });
             }
             if st.active_account_id.is_none() {
@@ -2515,10 +2605,16 @@ impl AppManager {
 
   async fn build_backup_payload(&self) -> BackupPayload {
     let st = self.inner.lock().await;
+    // Auto-approve is a local per-device opt-in: never carried by a
+    // backup/sync payload.
+    let mut accounts = st.store.accounts.clone();
+    for acc in &mut accounts {
+      acc.auto_approve = false;
+    }
     BackupPayload {
       version: 1,
       exported_at_ms: now_ms(),
-      accounts: st.store.accounts.clone(),
+      accounts,
       account_cookies: HashMap::new(),
       group_chats: st.store.group_chats.clone(),
       external_agents: st.store.external_agents.clone(),
@@ -2547,7 +2643,9 @@ impl AppManager {
           if ex.timezone.is_none() { ex.timezone = acc.timezone; }
           s.updated_accounts += 1;
         } else {
-          st.store.accounts.push(acc);
+          let mut incoming = acc;
+          incoming.auto_approve = false;
+          st.store.accounts.push(incoming);
           s.added_accounts += 1;
         }
       }

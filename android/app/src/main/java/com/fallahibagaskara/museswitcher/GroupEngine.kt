@@ -216,7 +216,12 @@ class GroupEngine(
     private fun teardown(groupId: String) {
         for (accountId in sentAccountIds) {
             val view = webViewsByAccount[accountId] ?: continue
-            if (store.account(accountId) != null && webViews.existing(accountId) === view) {
+            // Only when the app-wide route is still this account's:
+            // fetching quota through another member's proxy would
+            // leak this account's traffic onto the wrong exit IP.
+            if (store.account(accountId) != null && webViews.existing(accountId) === view &&
+                webViews.proxyRouteReady(accountId)
+            ) {
                 webViews.quota.refresh(accountId, view, force = true)
             }
         }
@@ -249,14 +254,29 @@ class GroupEngine(
     private suspend fun alive(id: String) = isCurrent(id) && coroutineContext.isActive
 
     /**
-     * Permit = a free wave slot AND the account free. Polling on the main
-     * dispatcher keeps this single-threaded and race-free; 150 ms is far
-     * below any turn's timescale.
+     * Permit = a free wave slot AND the account free AND the proxy
+     * route compatible. Android's ProxyController is process-wide
+     * (see WebViewManager), so turns running at the same time must
+     * share one effective route: same proxy, or all direct. A turn
+     * whose account's proxy differs from every active turn's waits
+     * (visibly Queued) until the wave drains, then the route is
+     * switched for it alone — serialised, never leaked through
+     * another account's proxy. Polling on the main dispatcher keeps
+     * this single-threaded and race-free; 150 ms is far below any
+     * turn's timescale.
      */
     private suspend fun acquirePermit(id: String, accountId: String): Boolean {
         while (true) {
             if (!alive(id)) return false
-            if (activeAccountIds.size < MAX_CONCURRENT && accountId !in activeAccountIds) {
+            val account = store.account(accountId)
+            val myKey = account?.let { webViews.effectiveProxyKey(it) } ?: "direct"
+            val routeCompatible = activeAccountIds.all { activeId ->
+                val active = store.account(activeId)
+                (active?.let { webViews.effectiveProxyKey(it) } ?: "direct") == myKey
+            }
+            if (activeAccountIds.size < MAX_CONCURRENT &&
+                accountId !in activeAccountIds && routeCompatible
+            ) {
                 activeAccountIds.add(accountId); return true
             }
             delay(150)
@@ -487,6 +507,14 @@ class GroupEngine(
         if (!waitForStartSlot(id)) return Outcome.Cancelled
         val account = store.account(accountId)
             ?: return fail(GroupChatStatus.FAILED, "This account was deleted before the prompt could be sent.")
+        // Apply this account's proxy (process-wide on Android) and
+        // wait for it before the page is touched. The permit already
+        // guaranteed no turn with a different route is active.
+        if (!webViews.prepareProxyFor(account)) {
+            return fail(GroupChatStatus.FAILED,
+                "This account's proxy could not be applied on this device, so nothing was sent. " +
+                    "Check its proxy settings, or turn the proxy off for this account.")
+        }
         val group = store.group(groupId) ?: return Outcome.Failed
 
         val eligible = eligibleMembers(group)
@@ -698,16 +726,28 @@ class GroupEngine(
 
     private suspend fun waitForPage(id: String, view: WebView): Boolean {
         val start = System.currentTimeMillis()
+        var lastRouteReady = false
         while (System.currentTimeMillis() - start < 35_000) {
             if (!alive(id)) return false
             val url = view.url
-            if (url != null && (android.net.Uri.parse(url).host ?: "").endsWith("muse.ai")) {
+            // Route-ready matters as much as loaded: a page loaded
+            // under another account's proxy is being reloaded under
+            // this account's (WebViewManager.webView), and sending
+            // before that reload lands would use the old exit IP.
+            val accountId = webViewsByAccount.entries
+                .firstOrNull { it.value === view }?.key
+            val routeReady = accountId == null || webViews.proxyRouteReady(accountId)
+            lastRouteReady = routeReady
+            if (routeReady && url != null &&
+                (android.net.Uri.parse(url).host ?: "").endsWith("muse.ai")
+            ) {
                 if (view.progress >= 100) return true
                 if (System.currentTimeMillis() - start > 20_000) return true
             }
             delay(250)
         }
-        return view.url != null
+        // Never send on a page whose route is not this account's.
+        return view.url != null && lastRouteReady
     }
 
     private suspend fun installHooksAndWake(view: WebView) {

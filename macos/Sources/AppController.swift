@@ -1322,7 +1322,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       skillsDir: skillsDir.path,
       updateState: updateState,
       downloads: downloadItems,
-      relayState: relayState
+      relayState: relayState,
+      autoApproveLog: store.autoApproveLog
     )
   }
 
@@ -1469,7 +1470,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   func syncPluginsToView(_ entry: WarmMuseView) async {
     let autoPl = store.plugins.first(where: { $0.id == "builtin-auto-approve" })
-    let autoEnabled = store.settings.autoApprove || (autoPl?.enabled ?? false)
+    // Per-account opt-in only (v1.7.6): the flag follows THIS account.
+    // The retired global switch and the plugin toggle enable nothing;
+    // the plugin only carries cooldown / extra danger-word config.
+    let autoEnabled = store.accounts.first(where: { $0.id == entry.accountId })?.autoApprove ?? false
     let cooldownMs = autoPl?.config["cooldownMs"]?.intValue ?? 4000
     let extraDanger = autoPl?.config["extraDangerKeywords"]?.stringValue ?? ""
 
@@ -1897,6 +1901,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     statusItem?.button?.toolTip = pendingCount > 0 ? "Muse Switcher · \(pendingCount) account(s) awaiting confirmation" : "Muse Switcher"
   }
 
+  /// Drains the page-side auto-approve click queue into the audit log.
+  /// Entries carry time + button label only; the account is added here.
+  private func drainAutoApproveLog(_ accountId: String) async {
+    guard let entry = warmPool[accountId], entry.ready else { return }
+    guard store.accounts.first(where: { $0.id == accountId })?.autoApprove == true else { return }
+    let js = "JSON.stringify((typeof window.__museAutoApproveDrainLog === 'function') ? window.__museAutoApproveDrainLog() : [])"
+    guard let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String,
+          let data = raw.data(using: .utf8),
+          let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
+          !items.isEmpty else { return }
+    let alias = store.accounts.first(where: { $0.id == accountId })?.alias ?? accountId
+    for item in items {
+      let at = (item["at"] as? NSNumber)?.int64Value ?? nowMs()
+      let label = String(((item["label"] as? String) ?? "Allow").prefix(32))
+      store.autoApproveLog.append(AutoApproveLogEntry(
+        id: UUID().uuidString.lowercased(), accountId: accountId, alias: alias, atMs: at, label: label))
+    }
+    if store.autoApproveLog.count > 100 {
+      store.autoApproveLog.removeFirst(store.autoApproveLog.count - 100)
+    }
+    persistAndEmit()
+  }
+
   private func probeBackgroundBotStatus(_ accountId: String) async {
     guard let entry = warmPool[accountId], entry.ready else { return }
     guard let st = (try? await entry.webView.evaluateJavaScript(MuseScripts.lightBotStatusProbeJs)) as? String else { return }
@@ -1916,6 +1943,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         // Lightweight (<1ms, zero network) check on ALL ready background warm views so pending approvals are NEVER missed!
         for (bgId, entry) in self.warmPool where bgId != self.activeAccountId && entry.ready {
           await self.probeBackgroundBotStatus(bgId)
+        }
+        for id in Array(self.warmPool.keys) {
+          await self.drainAutoApproveLog(id)
         }
       }
     }
@@ -2111,6 +2141,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let exp = cookies.isEmpty ? CookieExpirySummary(expiresAtMs: nil, sessionOnly: false) : summarizeCookieExpiry(cookies)
       let tags = normalizeTags(p["tags"])
       let pinned = (p["pinned"] as? Bool) ?? false
+      let autoApprove = (p["autoApprove"] as? Bool) ?? false
       let rec = MuseAccountRecord(
         id: id, alias: alias, email: emailHint, displayName: nil,
         note: String(((p["note"] as? String) ?? "").prefix(120)),
@@ -2118,7 +2149,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         timezone: tz.isEmpty ? nil : tz, avatarUrl: nil, quotaText: nil, quotaPercent: nil, quotaDetail: nil,
         authState: cookies.isEmpty ? "unknown" : "authenticated",
         cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil,
-        pinned: pinned, tags: tags
+        pinned: pinned, tags: tags, autoApprove: autoApprove
       )
       store.accounts.append(rec)
       activeAccountId = id
@@ -2163,6 +2194,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if p.keys.contains("tags") { store.accounts[idx].tags = normalizeTags(p["tags"]) }
       if let pin = p["pinned"] as? Bool { store.accounts[idx].pinned = pin }
+      if let aa = p["autoApprove"] as? Bool { store.accounts[idx].autoApprove = aa }
       if p.keys.contains("proxyUrl") {
         let np = try normalizeAccountProxy(p["proxyUrl"] as? String)
         if store.accounts[idx].proxyUrl != np { store.accounts[idx].proxyUrl = np; needsRecreate = true }
@@ -2192,6 +2224,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
         store.accounts[idx].authState = "authenticated"
+        store.accounts[idx].autoApprove = false
         accountErrors.removeValue(forKey: id)
         notice = "Cleared the old session and imported \(parsed.count) cookies for \"\(store.accounts[idx].alias)\""
         needsRecreate = true
@@ -2208,6 +2241,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
           _ = try await ensureAccountView(id, foreground: true)
         }
       }
+      if let entry = warmPool[id] { await syncPluginsToView(entry) }
       return try toJsonObj(persistAndEmit())
 
     case "deleteAccount":
@@ -2242,6 +2276,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let ds = warmPool[id]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
       await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
       store.accounts[idx].authState = "logged_out"
+      store.accounts[idx].autoApprove = false
       store.accounts[idx].email = nil
       store.accounts[idx].emailLocked = false
       store.accounts[idx].displayName = nil
@@ -2784,7 +2819,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let pid = args.first as? String, let idx = store.plugins.firstIndex(where: { $0.id == pid }) else { throw AppError("Plugin not found") }
       let enabled = (args[1] as? Bool) ?? true
       store.plugins[idx].enabled = enabled
-      if pid == "builtin-auto-approve" { store.settings.autoApprove = enabled }
+      // Auto-approve is per-account opt-in; this toggle enables nothing.
+      if pid == "builtin-auto-approve" { store.settings.autoApprove = false; store.plugins[idx].enabled = false }
       if pid == "builtin-quota-keepalive" { restartSilentSyncTimer() }
       for i in store.skills.indices where store.skills[i].pluginId == pid { store.skills[i].enabled = enabled }
       await syncPluginsToAllViews()
@@ -2918,10 +2954,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       if let t = p["theme"] as? String { store.settings.theme = t }
       if let m = p["minimizeToTray"] as? Bool { store.settings.minimizeToTray = m }
       if let g = p["globalShortcut"] as? String { store.settings.globalShortcut = g }
-      if let a = p["autoApprove"] as? Bool {
-        store.settings.autoApprove = a
-        if let i = store.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) { store.plugins[i].enabled = a }
-      }
+      // Legacy global autoApprove is retired (per-account opt-in only).
+      if p["autoApprove"] != nil { store.settings.autoApprove = false }
       var warmLimitChanged = false
       if let lim = p["sameProxyWarmLimit"] as? Int {
         let clamped = max(1, min(MAX_WARM_VIEWS, lim))
@@ -3549,8 +3583,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private func buildBackupPayload() async -> BackupPayload {
     var ckMap: [String: [CookieSpec]] = [:]
     for acc in store.accounts { ckMap[acc.id] = await readCookies(fromAccountId: acc.id) }
+    // Auto-approve is a local per-device opt-in: never carried by a
+    // backup/sync payload (and the plain cookie backup has no such field).
+    let strippedAccounts = store.accounts.map { acc -> MuseAccountRecord in
+      var copy = acc; copy.autoApprove = false; return copy
+    }
     return BackupPayload(
-      version: 1, exportedAtMs: nowMs(), accounts: store.accounts, accountCookies: ckMap,
+      version: 1, exportedAtMs: nowMs(), accounts: strippedAccounts, accountCookies: ckMap,
       groupChats: store.groupChats, externalAgents: store.externalAgents,
       skills: store.skills, plugins: store.plugins, siteAdapterOverrides: store.siteAdapterOverrides
     )
@@ -3565,7 +3604,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].timezone = acc.timezone ?? store.accounts[idx].timezone
         s.updatedAccounts += 1
       } else {
-        store.accounts.append(acc)
+        var incoming = acc
+        incoming.autoApprove = false
+        store.accounts.append(incoming)
         s.addedAccounts += 1
       }
       if let cookies = payload.accountCookies[acc.id], !cookies.isEmpty {

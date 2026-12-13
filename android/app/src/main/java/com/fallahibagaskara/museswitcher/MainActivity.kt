@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,6 +58,8 @@ class MainActivity : Activity() {
         object AddAccount : Screen()
         object Manage : Screen()
         object Tutorial : Screen()
+        object ProxyTutorial : Screen()
+        data class Proxy(val id: String) : Screen()
         object Groups : Screen()
         data class Account(val id: String) : Screen()
         data class Thread(val groupId: String) : Screen()
@@ -77,6 +80,8 @@ class MainActivity : Activity() {
     private var chipGroupId: String? = null
 
     private var pendingExport: String? = null
+    /** Where the proxy tutorial returns to (proxy form or add-account). */
+    private var proxyTutorialReturn: Screen = Screen.Manage
     private var webFileCallback: ValueCallback<Array<Uri>>? = null
     // Login popup overlay (window.open / target=_blank, BUG 2): the layer and
     // the one popup currently shown in it, if any.
@@ -146,7 +151,11 @@ class MainActivity : Activity() {
             if (view === activePopupView) {
                 popupHostLabel?.text = host?.let { "Sign in \u00b7 $it" } ?: "Sign in"
             } else if (accountId == accountHostAccountId) {
-                accountHostLabel?.text = host ?: ""
+                val acc = store.account(accountId)
+                val route = acc?.proxy?.takeIf { it.isActive }?.let {
+                    " \u00b7 proxy ${it.type.label} ${it.host}:${it.port}"
+                } ?: " \u00b7 direct"
+                accountHostLabel?.text = (host ?: "") + route
             }
         }
 
@@ -160,6 +169,13 @@ class MainActivity : Activity() {
         root.addView(popupLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         setContentView(root)
         show(Screen.Dashboard)
+        // Collect auto-approve clicks into the audit log.
+        scope.launch {
+            while (true) {
+                delay(5000)
+                for (id in webViews.liveIds()) webViews.drainAutoApproveLog(id)
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -182,6 +198,8 @@ class MainActivity : Activity() {
             is Screen.GroupSettings ->
                 if (s.groupId != null) show(Screen.Thread(s.groupId)) else show(Screen.Groups)
             Screen.Tutorial -> show(Screen.AddAccount)
+            is Screen.Proxy -> show(Screen.Manage)
+            Screen.ProxyTutorial -> show(proxyTutorialReturn)
             else -> show(Screen.Dashboard)
         }
     }
@@ -235,7 +253,27 @@ class MainActivity : Activity() {
 
     // ---- Screen plumbing ----
 
-    private fun show(s: Screen) {
+    private fun show(sIn: Screen) {
+        var s = sIn
+        // Android's proxy is process-wide (WebViewManager): opening
+        // an account whose route differs while a group round runs
+        // would either switch the proxy under the round or load this
+        // account through the round's proxy. Refuse honestly instead;
+        // same-route accounts open normally.
+        if (s is Screen.Account && ::engine.isInitialized && engine.isRunning) {
+            val acc = store.account(s.id)
+            val applied = webViews.appliedProxyKey()
+            if (acc != null && applied != null &&
+                webViews.effectiveProxyKey(acc) != applied
+            ) {
+                alert("Group round running",
+                    "A group chat round is running through a different proxy route. " +
+                        "Android applies one proxy to the whole app at a time, so this " +
+                        "account cannot open until the round finishes (or you cancel it) " +
+                        "\u2014 opening it now would send it through the wrong proxy.")
+                s = Screen.Dashboard
+            }
+        }
         screen = s
         threadMessages = null; threadScroll = null; threadComposer = null
         threadChips = null; threadActions = null
@@ -246,6 +284,8 @@ class MainActivity : Activity() {
             Screen.AddAccount -> addAccountScreen()
             Screen.Manage -> manageScreen()
             Screen.Tutorial -> tutorialScreen()
+            Screen.ProxyTutorial -> proxyTutorialScreen()
+            is Screen.Proxy -> proxyScreen(s.id)
             Screen.Groups -> groupsScreen()
             is Screen.Account -> accountScreen(s.id)
             is Screen.Thread -> threadScreen(s.groupId)
@@ -511,6 +551,11 @@ class MainActivity : Activity() {
                 names.addView(ui.label(acc.name, 17f, ui.text, true))
                 names.addView(ui.mutedLabel(
                     acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in", 15f))
+                acc.proxy?.let { proxy ->
+                    names.addView(ui.spacer(4))
+                    names.addView(ui.badge(proxy.badgeText, proxy.enabled),
+                        ui.lp(ui.wrap))
+                }
                 r.addView(names, ui.lp(0, weight = 1f, start = 12))
                 if (webViews.quota.isRefreshing(acc.id)) {
                     r.addView(ui.mutedLabel("…", 17f))
@@ -518,12 +563,42 @@ class MainActivity : Activity() {
                     r.addView(ui.label("›", 22f, ui.muted))
                 }
                 inner.addView(r)
+                if (acc.autoApprove) {
+                    inner.addView(ui.spacer(8))
+                    inner.addView(ui.label(
+                        "🛡 Auto-approve ON — tool Allow buttons are clicked automatically",
+                        13f, ui.warn, true))
+                }
                 inner.addView(ui.spacer(14))
                 inner.addView(quotaRows(acc))
                 col.addView(ui.cardView(inner) { show(Screen.Account(acc.id)) })
                 col.addView(ui.spacer(12))
             }
         }
+
+        // ---- Auto-approve audit ----
+        col.addView(ui.spacer(12))
+        col.addView(ui.label("Auto-approve", 17f, ui.text, true))
+        col.addView(ui.spacer(12))
+        val aaInner = ui.column()
+        aaInner.addView(ui.mutedLabel(
+            "Off by default, per account. Turn it on in Manage accounts for one account only. " +
+                "Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked; " +
+                "payment, sending email/messages, deleting, passwords/security, “Always allow” and anything " +
+                "ambiguous always stay manual. The setting is local to this phone and is not included in cookie backups.", 13f))
+        if (store.autoApproveLog.isEmpty()) {
+            aaInner.addView(ui.spacer(8))
+            aaInner.addView(ui.mutedLabel("No auto-approvals logged yet.", 13f))
+        } else {
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+            for (entry in store.autoApproveLog.takeLast(10).reversed()) {
+                aaInner.addView(ui.spacer(8))
+                aaInner.addView(ui.label(
+                    "🛡 ${entry.accountName} · “${entry.label}” · ${fmt.format(Date(entry.at))}",
+                    13f, ui.text))
+            }
+        }
+        col.addView(ui.cardView(aaInner))
 
         // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
         col.addView(ui.spacer(12))
@@ -540,10 +615,10 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(8))
         col.addView(ui.mutedLabel(
             "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
-                "so you can move accounts between devices.", 12f))
+                "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
 
         col.addView(ui.spacer(12))
-        col.addView(ui.mutedLabel("Muse Switcher 1.7.5 · Android", 11f))
+        col.addView(ui.mutedLabel("Muse Switcher 1.7.6 · Android", 11f))
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
@@ -556,7 +631,22 @@ class MainActivity : Activity() {
             toast("No account page is open yet. Open an account once and its quota fills in.")
             return
         }
-        for (id in live) webViews.existing(id)?.let { webViews.quota.refresh(id, it, force = true) }
+        // Android's proxy is app-wide: refreshing an account whose
+        // page is not on its own route would fetch its quota through
+        // another account's proxy. Skip those honestly instead.
+        // Draining the auto-approve log is local-only, so it still
+        // runs for every live account, skipped or not.
+        var skipped = 0
+        for (id in live) {
+            webViews.drainAutoApproveLog(id)
+            if (webViews.proxyRouteReady(id)) {
+                webViews.existing(id)?.let { webViews.quota.refresh(id, it, force = true) }
+            } else skipped++
+        }
+        if (skipped > 0) {
+            toast("$skipped account(s) skipped: open the account to refresh its quota " +
+                "through its own proxy.")
+        }
         show(Screen.Dashboard)
     }
 
@@ -579,7 +669,13 @@ class MainActivity : Activity() {
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  ▾"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) }, ui.lp(0, weight = 1f, end = 8))
         bar.addView(ui.button("↻") {
-            webViews.quota.refresh(acc.id, view, force = true)
+            // Make sure this account's route is the applied one
+            // before its page fetches quota through it.
+            scope.launch {
+                if (webViews.prepareProxyFor(acc)) {
+                    webViews.quota.refresh(acc.id, view, force = true)
+                }
+            }
             toast("Checking quota…")
         }, ui.lp(ui.wrap, end = 8))
         bar.addView(ui.button("⌂") { view.loadUrl(WebViewManager.MUSE_URL) }, ui.lp(ui.wrap))
@@ -591,8 +687,11 @@ class MainActivity : Activity() {
         col.addView(bar, LinearLayout.LayoutParams(ui.match, ui.wrap))
         // Current host, always visible: a contained sign-in may be on an
         // IdP host inside this view, and the user must see which one.
+        val routeText = acc.proxy?.takeIf { it.isActive }?.let {
+            " \u00b7 proxy ${it.type.label} ${it.host}:${it.port}"
+        } ?: " \u00b7 direct"
         val hostLabel = ui.mutedLabel(
-            view.url?.let { Uri.parse(it).host } ?: "muse.ai", 11f)
+            (view.url?.let { Uri.parse(it).host } ?: "muse.ai") + routeText, 11f)
         hostLabel.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(4))
         hostLabel.setBackgroundColor(ui.card)
         accountHostLabel = hostLabel
@@ -617,7 +716,34 @@ class MainActivity : Activity() {
     private fun addAccountScreen(): View {
         val nameInput = ui.input("Account name (e.g. Main, Work 2)")
         val emailInput = ui.input("Email (optional, only a label)")
+        val proxyInput = ui.input("Proxy (optional) protocol://user:pass@host:port")
         val cookieInput = ui.input("Paste cookies…", multiline = true, minLines = 5)
+
+        // Optional dedicated proxy, desktop create-account parity:
+        // set it here and even the first sign-in uses it. Returns
+        // (settings, password), (null, null) for an empty field, or
+        // null after alerting when the text does not parse.
+        fun parsedProxy(): Pair<AccountProxySettings?, String?>? {
+            val text = proxyInput.text.toString().trim()
+            if (text.isEmpty()) return null to null
+            val parsed = ProxyLogic.parse(text)
+            if (parsed == null) {
+                alert("Proxy address not recognised",
+                    "Use protocol://user:pass@host:port (protocol is http or socks5) " +
+                        "or host:port:user:pass \u2014 or clear the field to use your " +
+                        "normal connection. The proxy tutorial shows examples.")
+                return null
+            }
+            return parsed.first to parsed.second
+        }
+        fun withProxy(acc: MuseAccount, parsed: Pair<AccountProxySettings?, String?>) {
+            val settings = parsed.first ?: return
+            val password = parsed.second
+            if (!password.isNullOrEmpty()) {
+                settings.passwordCipher = ProxyPasswordCrypto.encrypt(password)
+            }
+            acc.proxy = settings
+        }
 
         fun named(): String? {
             val n = nameInput.text.toString().trim()
@@ -632,6 +758,16 @@ class MainActivity : Activity() {
         col.addView(header("Add account") { show(Screen.Dashboard) })
         col.addView(ui.spacer(16))
         col.addView(nameInput); col.addView(ui.spacer(10)); col.addView(emailInput)
+        col.addView(ui.spacer(10)); col.addView(proxyInput)
+        col.addView(ui.spacer(6))
+        col.addView(ui.mutedLabel(
+            "Optional dedicated proxy for this account only. Leave empty for your normal " +
+                "connection. Never use a free proxy for a logged-in account.", 12f))
+        col.addView(ui.spacer(6))
+        col.addView(ui.button("How do I get a proxy?") {
+            proxyTutorialReturn = Screen.AddAccount
+            show(Screen.ProxyTutorial)
+        }, ui.lp(ui.match))
         col.addView(ui.spacer(20))
         col.addView(ui.label("Sign in here", 16f, ui.text, true))
         col.addView(ui.spacer(6))
@@ -639,10 +775,12 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(10))
         col.addView(ui.button("Create and sign in", primary = true) {
             val n = named() ?: return@button
+            val parsed = parsedProxy() ?: return@button
             val acc = MuseAccount(
                 name = n, email = emailInput.text.toString().trim().ifEmpty { null },
                 colorHex = accountPalette[store.accounts.size % accountPalette.size]
             )
+            withProxy(acc, parsed)
             store.accounts.add(acc); store.saveAccounts()
             // The user explicitly asked to sign in: arm auth-flow
             // containment so the login's first hop stays in-app whatever
@@ -665,7 +803,9 @@ class MainActivity : Activity() {
                     "That text did not contain cookies in JSON, Netscape, or raw header form. The tutorial shows exactly what to copy.")
                 return@button
             }
-            createImportedAccount(n, emailInput.text.toString().trim().ifEmpty { null }, cookies)
+            val parsed = parsedProxy() ?: return@button
+            createImportedAccount(
+                n, emailInput.text.toString().trim().ifEmpty { null }, cookies, parsed)
         })
         col.addView(ui.spacer(10))
         val r = ui.row()
@@ -679,12 +819,21 @@ class MainActivity : Activity() {
         return ui.scroll(page)
     }
 
-    private fun createImportedAccount(name: String, email: String?, cookies: List<StoredCookie>) {
+    private fun createImportedAccount(
+        name: String, email: String?, cookies: List<StoredCookie>,
+        proxy: Pair<AccountProxySettings?, String?> = null to null
+    ) {
         val acc = MuseAccount(
             name = name, email = email,
             colorHex = accountPalette[store.accounts.size % accountPalette.size],
             cookies = cookies.toMutableList()
         )
+        proxy.first?.let { settings ->
+            if (!proxy.second.isNullOrEmpty()) {
+                settings.passwordCipher = ProxyPasswordCrypto.encrypt(proxy.second!!)
+            }
+            acc.proxy = settings
+        }
         store.accounts.add(acc); store.saveAccounts()
         scope.launch {
             val report = webViews.importCookies(acc.id, cookies)
@@ -701,7 +850,7 @@ class MainActivity : Activity() {
         val col = ui.column()
         col.addView(header("Manage accounts") { show(Screen.Dashboard) })
         col.addView(ui.spacer(8))
-        col.addView(ui.mutedLabel("Rename, move accounts up or down, or tick several and delete them together. Deleting wipes that account's isolated profile on this phone; the Muse account itself is untouched."))
+        col.addView(ui.mutedLabel("Rename, set a dedicated proxy, move accounts up or down, or tick several and delete them together. Deleting wipes that account's isolated profile on this phone; the Muse account itself is untouched."))
         col.addView(ui.spacer(14))
         val top = ui.row()
         top.addView(ui.button(if (manageSelected.size == store.accounts.size && store.accounts.isNotEmpty()) "Select none" else "Select all") {
@@ -728,13 +877,28 @@ class MainActivity : Activity() {
             }
             r.addView(box)
             r.addView(ui.avatar(acc.name, acc.colorHex, 38))
-            r.addView(ui.label("  ${acc.name}", 16f, ui.text, true), ui.lp(0, weight = 1f))
+            val nameCol = ui.column()
+            nameCol.addView(ui.label("  ${acc.name}", 16f, ui.text, true))
+            acc.proxy?.let { proxy ->
+                nameCol.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap, start = 6, top = 3))
+            }
+            r.addView(nameCol, ui.lp(0, weight = 1f))
             r.addView(ui.button("↑") { moveAccount(index, -1) }, ui.lp(ui.wrap, end = 6))
             r.addView(ui.button("↓") { moveAccount(index, 1) }, ui.lp(ui.wrap))
             inner.addView(r)
             inner.addView(ui.spacer(8))
+            if (acc.autoApprove) {
+                inner.addView(ui.spacer(8))
+                inner.addView(ui.label("🛡 Auto-approve ON", 13f, ui.warn, true))
+            }
+            inner.addView(ui.spacer(8))
+            inner.addView(ui.button(
+                if (acc.autoApprove) "Turn off auto-approve" else "Turn on auto-approve…"
+            ) { toggleAutoApprove(acc) }, ui.lp(ui.match))
+            inner.addView(ui.spacer(8))
             val r2 = ui.row()
             r2.addView(ui.button("Rename") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 8))
+            r2.addView(ui.button("Proxy") { show(Screen.Proxy(acc.id)) }, ui.lp(0, weight = 1f, end = 8))
             r2.addView(ui.button("Delete", dangerBtn = true) {
                 confirm("Delete ${acc.name}?",
                     "Its saved session on this phone is wiped. The Muse account itself stays.",
@@ -748,6 +912,32 @@ class MainActivity : Activity() {
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
+    }
+
+    private fun toggleAutoApprove(acc: MuseAccount) {
+        if (acc.autoApprove) {
+            acc.autoApprove = false
+            store.saveAccounts()
+            webViews.applyAutoApprove(acc.id, false)
+            toast("Auto-approve off for ${acc.name}. Approvals wait for you again.")
+            show(Screen.Manage)
+            return
+        }
+        confirm(
+            "Turn on auto-approve for ${acc.name}?",
+            "One-time tool “Allow” buttons for this account only will be clicked automatically, " +
+                "without waiting for you. Payment/purchase, sending email or messages to people, " +
+                "deleting data, password/credential/security changes, “Always allow”, and anything " +
+                "ambiguous still stay manual — but detection is text-based and cannot be perfect. " +
+                "Only turn this on for an account where that trade-off is acceptable.",
+            "Turn on"
+        ) {
+            acc.autoApprove = true
+            store.saveAccounts()
+            webViews.applyAutoApprove(acc.id, true)
+            toast("Auto-approve ON for ${acc.name}.")
+            show(Screen.Manage)
+        }
     }
 
     private fun moveAccount(index: Int, delta: Int) {
@@ -789,11 +979,263 @@ class MainActivity : Activity() {
         show(Screen.Manage)
     }
 
+    // ---- Dedicated proxy (per account; Android route is process-wide) ----
+
+    private fun proxyScreen(id: String): View {
+        val acc = store.account(id) ?: return manageScreen()
+        val existing = acc.proxy
+        var type = existing?.type ?: ProxyType.HTTP
+
+        val col = ui.column()
+        col.addView(header("Proxy \u2014 ${acc.name}") { show(Screen.Manage) })
+        col.addView(ui.spacer(10))
+        col.addView(ui.mutedLabel(
+            "Only this account uses this proxy \u2014 sign-in, chats, quota, downloads and " +
+                "group chats included. If the proxy is down, this account will not load " +
+                "instead of silently using your real IP."))
+        col.addView(ui.spacer(8))
+        col.addView(ui.cardView(ui.mutedLabel(
+            "Honest Android limit: Android applies one proxy to the whole app at a time, " +
+                "not per account profile. This app switches it to the account in use " +
+                "before that account loads or sends, reloads a page that was loaded " +
+                "under another route, and runs group turns with different proxies one " +
+                "at a time so no account ever sends through another's proxy. On iPhone " +
+                "and desktop each account truly has its own.", 13f)))
+        col.addView(ui.spacer(14))
+
+        val enabledCheck = ui.check(
+            "Use a dedicated proxy for this account", existing?.enabled ?: false)
+        col.addView(enabledCheck)
+        col.addView(ui.spacer(12))
+
+        val typeRow = ui.row()
+        lateinit var httpChip: android.widget.Button
+        lateinit var socksChip: android.widget.Button
+        fun drawTypeChips() {
+            httpChip.background = if (type == ProxyType.HTTP) {
+                ui.rounded(ui.accent, 20)
+            } else ui.rounded(ui.card, 20, ui.line)
+            httpChip.setTextColor(
+                if (type == ProxyType.HTTP) android.graphics.Color.WHITE else ui.text)
+            socksChip.background = if (type == ProxyType.SOCKS5) {
+                ui.rounded(ui.accent, 20)
+            } else ui.rounded(ui.card, 20, ui.line)
+            socksChip.setTextColor(
+                if (type == ProxyType.SOCKS5) android.graphics.Color.WHITE else ui.text)
+        }
+        httpChip = ui.chip("HTTP", type == ProxyType.HTTP) {
+            type = ProxyType.HTTP; drawTypeChips()
+        }
+        socksChip = ui.chip("SOCKS5", type == ProxyType.SOCKS5) {
+            type = ProxyType.SOCKS5; drawTypeChips()
+        }
+        typeRow.addView(httpChip, ui.lp(0, weight = 1f, end = 8))
+        typeRow.addView(socksChip, ui.lp(0, weight = 1f))
+        col.addView(typeRow)
+        col.addView(ui.spacer(6))
+        col.addView(ui.mutedLabel(
+            "Android note: SOCKS5 with a username/password cannot be sent by Android's " +
+                "WebView (a Chromium limit) \u2014 such a proxy will fail to load. Use the " +
+                "provider's HTTP endpoint for password proxies, or IP whitelist for " +
+                "SOCKS5. HTTP username/password works.", 12f))
+        col.addView(ui.spacer(12))
+
+        val hostInput = ui.input("Host (gate.example.com)", existing?.host ?: "")
+        val portInput = ui.input(
+            "Port (8080)", existing?.let { it.port.toString() } ?: "")
+        portInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        val userInput = ui.input("Username (optional)", existing?.username ?: "")
+        val passInput = ui.passwordInput(
+            if (existing?.hasPassword == true) {
+                "Password (saved \u2014 leave blank to keep)"
+            } else "Password (optional)")
+        col.addView(hostInput); col.addView(ui.spacer(10))
+        col.addView(portInput); col.addView(ui.spacer(10))
+        col.addView(userInput); col.addView(ui.spacer(10))
+        col.addView(passInput)
+        col.addView(ui.spacer(6))
+        col.addView(ui.mutedLabel(
+            "Leave username and password empty if your provider whitelists your IP. " +
+                "The password is stored encrypted with a key in this phone's keystore " +
+                "\u2014 never in the cookie backup.", 12f))
+        col.addView(ui.spacer(16))
+
+        val pasteInput = ui.input("Paste protocol://user:pass@host:port")
+        col.addView(pasteInput)
+        col.addView(ui.spacer(8))
+        val pasteRow = ui.row()
+        pasteRow.addView(ui.button("Fill the fields from this") {
+            val parsed = ProxyLogic.parse(pasteInput.text.toString())
+            if (parsed == null) {
+                alert("Proxy address not recognised",
+                    "Use protocol://user:pass@host:port (protocol is http or socks5) " +
+                        "or host:port:user:pass \u2014 the tutorial shows examples.")
+            } else {
+                enabledCheck.isChecked = true
+                type = parsed.first.type; drawTypeChips()
+                hostInput.setText(parsed.first.host)
+                portInput.setText(parsed.first.port.toString())
+                userInput.setText(parsed.first.username ?: "")
+                passInput.setText(parsed.second ?: "")
+                pasteInput.setText("")
+                toast("Filled in. Test the connection, then Save.")
+            }
+        }, ui.lp(0, weight = 1f, end = 8))
+        pasteRow.addView(ui.button("How do I get a proxy?") {
+            proxyTutorialReturn = Screen.Proxy(acc.id)
+            show(Screen.ProxyTutorial)
+        }, ui.lp(0, weight = 1f))
+        col.addView(pasteRow)
+        col.addView(ui.spacer(16))
+
+        val testLabel = ui.mutedLabel("", 14f)
+        // Validates the fields; null after alerting. [forTest] ignores
+        // the on/off switch. Returns settings + effective password.
+        fun validated(forTest: Boolean): Pair<AccountProxySettings?, String?>? {
+            val host = hostInput.text.toString().trim()
+            val portText = portInput.text.toString().trim()
+            val username = userInput.text.toString().trim()
+            val password = passInput.text.toString()
+            if (!enabledCheck.isChecked && !forTest && host.isEmpty() &&
+                portText.isEmpty() && username.isEmpty() && password.isEmpty()
+            ) {
+                return null to null
+            }
+            val port = portText.toIntOrNull()
+            if (port == null) {
+                alert("Check the proxy", "The port must be a number between 1 and 65535, like 8080 or 1080.")
+                return null
+            }
+            val problem = ProxyLogic.validate(
+                host, port, username.ifEmpty { null })
+            if (problem != null) {
+                alert("Check the proxy", problem)
+                return null
+            }
+            if (username.isEmpty() && password.isNotEmpty()) {
+                alert("Check the proxy",
+                    "You typed a password but no username. Fill in both, or clear both " +
+                        "if your provider whitelists your IP.")
+                return null
+            }
+            if (username.isNotEmpty() && password.isEmpty() &&
+                existing?.hasPassword != true
+            ) {
+                alert("Check the proxy",
+                    "You typed a username but no password. Fill in both, or clear both " +
+                        "if your provider whitelists your IP.")
+                return null
+            }
+            val settings = AccountProxySettings(
+                enabled = if (forTest) true else enabledCheck.isChecked,
+                type = type, host = host, port = port,
+                username = username.ifEmpty { null },
+                passwordCipher = existing?.passwordCipher)
+            val effectivePassword = when {
+                password.isNotEmpty() -> password
+                username.isNotEmpty() -> ProxyPasswordCrypto.decrypt(existing?.passwordCipher)
+                else -> null
+            }
+            return settings to effectivePassword
+        }
+
+        col.addView(ui.button("Test connection") {
+            val checked = validated(forTest = true) ?: return@button
+            val settings = checked.first ?: return@button
+            testLabel.text = "Testing\u2026"
+            scope.launch {
+                var message = webViews.testProxy(settings, checked.second)
+                if (settings.type == ProxyType.SOCKS5 && !settings.username.isNullOrEmpty()) {
+                    message += "\nNote: this test can pass while the account page still " +
+                        "fails \u2014 Android's WebView cannot send a SOCKS5 password. " +
+                        "Use the provider's HTTP endpoint instead."
+                }
+                if (!webViews.proxySupported()) {
+                    message += "\nWarning: this device's WebView does not support proxy " +
+                        "override, so the account page cannot use any proxy here."
+                }
+                testLabel.text = message
+            }
+        }, ui.lp(ui.match))
+        col.addView(ui.spacer(8))
+        col.addView(testLabel)
+        col.addView(ui.spacer(16))
+
+        col.addView(ui.button("Save", primary = true) {
+            if (engine.isRunning) {
+                alert("Group round running",
+                    "Wait for the group round to finish (or cancel it) before changing " +
+                        "a proxy \u2014 Android's proxy is app-wide while it runs.")
+                return@button
+            }
+            val checked = validated(forTest = false) ?: return@button
+            val settings = checked.first
+            if (settings != null) {
+                val typedPassword = passInput.text.toString()
+                settings.passwordCipher = when {
+                    settings.username.isNullOrEmpty() -> null
+                    typedPassword.isNotEmpty() -> {
+                        val cipher = ProxyPasswordCrypto.encrypt(typedPassword)
+                        if (cipher == null) {
+                            alert("Could not save",
+                                "The password could not be encrypted with this phone's " +
+                                    "keystore, so nothing was changed.")
+                            return@button
+                        }
+                        cipher
+                    }
+                    else -> existing?.passwordCipher
+                }
+            }
+            acc.proxy = settings
+            store.saveAccounts()
+            webViews.onProxySaved(acc)
+            toast(
+                if (settings?.enabled == true) {
+                    "Proxy saved. The account reloads under it next time it opens."
+                } else if (settings != null) {
+                    "Proxy saved but off. The account uses your normal connection."
+                } else {
+                    "Proxy removed. The account uses your normal connection."
+                })
+            show(Screen.Manage)
+        }, ui.lp(ui.match))
+        if (existing != null) {
+            col.addView(ui.spacer(10))
+            col.addView(ui.button("Remove proxy from this account", dangerBtn = true) {
+                if (engine.isRunning) {
+                    alert("Group round running",
+                        "Wait for the group round to finish (or cancel it) before " +
+                            "changing a proxy.")
+                    return@button
+                }
+                confirm("Remove this account's proxy?",
+                    "The saved password is deleted too, and the account goes back to " +
+                        "your normal connection.",
+                    "Remove") {
+                    acc.proxy = null
+                    store.saveAccounts()
+                    webViews.onProxySaved(acc)
+                    toast("Proxy removed.")
+                    show(Screen.Manage)
+                }
+            }, ui.lp(ui.match))
+        }
+        col.addView(ui.spacer(10))
+        col.addView(ui.mutedLabel(
+            "Saving reloads this account's page next time you open it, so the new route " +
+                "applies to everything. The login itself is kept.", 12f))
+
+        val page = ui.column(col)
+        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        return ui.scroll(page)
+    }
+
     // ---- Backup / files ----
 
     private fun backupMenu() {
         AlertDialog.Builder(this).setTitle("Plain cookies backup (JSON)")
-            .setMessage("The same format as the Mac and iOS apps. Treat the file like a password: whoever holds it is logged in.")
+            .setMessage("The same format as the Mac and iOS apps. Treat the file like a password: whoever holds it is logged in. Proxy settings and passwords are not included.")
             .setPositiveButton("Export all") { _, _ -> exportBackup() }
             .setNeutralButton("Import file…") { _, _ -> pickImportFile() }
             .setNegativeButton("Cancel", null).show()
@@ -973,6 +1415,78 @@ class MainActivity : Activity() {
         bullet("Dari browser: login dulu di muse.ai, lalu pakai ekstensi cookie exporter (misalnya Cookie Editor) untuk ekspor SEMUA cookie situs itu sebagai JSON, baru paste di sini.")
         bullet("Kalau tetap diminta login, cookies-nya sudah kedaluwarsa atau kepotong — login sekali di app ini, atau copy ulang yang masih segar.")
         note("Penting: cookies itu sama dengan login kamu. Siapa pun yang punya bisa masuk akunmu tanpa password, jadi jangan kirim ke siapa pun dan jangan paste ke website atau chat.")
+
+        val page = ui.column(col)
+        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        return ui.scroll(page)
+    }
+
+    // ---- Proxy tutorial (iOS text, Android limits stated honestly) ----
+
+    private fun proxyTutorialScreen(): View {
+        val col = ui.column()
+        fun section(title: String) {
+            col.addView(ui.spacer(20)); col.addView(ui.label(title, 17f, ui.text, true)); col.addView(ui.spacer(8))
+        }
+        fun step(n: Int, s: String) { col.addView(ui.label("$n.  $s", 14f)); col.addView(ui.spacer(8)) }
+        fun bullet(s: String) { col.addView(ui.label("\u2022  $s", 14f)); col.addView(ui.spacer(6)) }
+        fun note(s: String) {
+            col.addView(ui.cardView(ui.label(s, 13f, ui.muted))); col.addView(ui.spacer(8))
+        }
+        col.addView(header("How to get a proxy") { show(proxyTutorialReturn) })
+        col.addView(ui.spacer(10))
+        col.addView(ui.mutedLabel(
+            "A dedicated proxy is a go-between server for one account: that account's " +
+                "traffic leaves through the proxy's address (its IP) instead of your " +
+                "phone's, like the account is sitting in another city or country. Give " +
+                "each account its own proxy and they no longer share one IP. Accounts " +
+                "without a proxy keep using your normal connection."))
+        col.addView(ui.spacer(10))
+        note("Never use a free proxy for a logged-in account. Whoever runs it can see " +
+            "which sites the account connects to and when, a dishonest one can tamper " +
+            "with unencrypted traffic or harvest sessions, and free IPs are shared by " +
+            "thousands of strangers so they are usually already flagged, slow, or banned.")
+
+        section("Buying one (residential is the usual choice)")
+        step(1, "Pick a proxy provider and a plan. For Muse accounts most people buy residential proxies \u2014 addresses that look like normal home internet \u2014 ideally static (the same IP every day) rather than rotating, so the account's location does not jump around.")
+        step(2, "Choose the country or city you want the account to appear from, and how many proxies you need \u2014 one per account you want to separate.")
+        step(3, "The provider gives you a host, a port, and usually a username and password, often as one line:")
+        bullet("http://user:pass@gate.example.com:8080")
+        bullet("socks5://user:pass@gate.example.com:1080")
+        bullet("gate.example.com:8080:user:pass")
+        step(4, "On Android, prefer the HTTP endpoint when the proxy has a username/password: Android's WebView cannot send a SOCKS5 password (a Chromium limit), so a password-protected SOCKS5 proxy will not load here. SOCKS5 without a password (IP whitelist) works, and HTTP with a password works.")
+        note("Some providers authenticate by IP whitelist instead of a password: you register your own IP with them and leave username and password empty here. That breaks when your IP changes (mobile data changes it often), so username + password over HTTP is easier on a phone.")
+
+        section("Putting it on an account")
+        step(1, "Tap Manage on the dashboard, then Proxy on the account's row. You can also paste a proxy address while adding a new account, so even the first sign-in uses it.")
+        step(2, "Paste the whole line from your provider into the paste box and tap \u201cFill the fields from this\u201d. Check the filled host, port, type and username look right.")
+        step(3, "Tap \u201cTest connection\u201d. \u201cProxy reachable\u201d with a time in ms means the address and password work. Anything else, fix the fields before saving.")
+        step(4, "Make sure the switch at the top is ticked, then Save. The account's card now shows a \u201cDedicated proxy\u201d badge with the endpoint.")
+        step(5, "Open the account. Its page reloads once so everything \u2014 sign-in, chats, quota, downloads, group chats \u2014 goes through the proxy from then on. Your login is kept.")
+        note("The password is stored encrypted with a key in this phone's keystore. It is not in the cookie backup file, so after moving accounts to another device you type the proxy password there once more.")
+
+        section("The Android limit, honestly")
+        bullet("Android applies one proxy to the whole app at a time; there is no per-account-profile proxy like on iPhone or desktop.")
+        bullet("This app switches the proxy to the account in use before that account loads or sends, and reloads a page that was loaded under another route \u2014 so switching accounts with different proxies can take a reload.")
+        bullet("Group chats still work: members whose proxies differ take their turns one at a time (the rest show Queued) so nobody sends through another account's proxy. Members on the same proxy, or all direct, still run in parallel.")
+        bullet("While a group round runs, opening an account on a different route waits until the round finishes.")
+
+        section("If something goes wrong")
+        bullet("Test says \u201cProxy unavailable\u201d: the host, port, username or password is wrong, the plan expired, or the provider only allows whitelisted IPs. Copy the line again exactly and check the type matches the port.")
+        bullet("The account page will not load at all: the app refuses to fall back to your real IP when the proxy is down, by design. Fix the proxy, or untick its switch to use your normal connection.")
+        bullet("SOCKS5 with a password tests OK but the page fails: that is the Android WebView limit above. Switch to the provider's HTTP host/port.")
+        bullet("It asks you to sign in again: a new IP can look like a new location, so one fresh sign-in or security check is normal. Avoid switching one account between many IPs.")
+        bullet("Everything is slow: pick a proxy city closer to you, or static residential instead of rotating. The test button's ms number compares quickly.")
+
+        section("Ringkasan (Bahasa Indonesia)")
+        step(1, "Proxy itu server perantara buat satu akun: trafik akun itu keluar lewat IP proxy, bukan IP HP kamu. Tiap akun bisa punya proxy sendiri, jadi IP-nya nggak campur.")
+        step(2, "Beli di provider proxy, biasanya yang residential dan static (IP tetap), pilih negara/kota dan jumlahnya sesuai akun yang mau dipisah.")
+        step(3, "Provider ngasih host, port, username, password \u2014 sering dalam satu baris kayak http://user:pass@gate.example.com:8080 atau gate.example.com:8080:user:pass. Di Android pilih endpoint HTTP kalau pakai password; SOCKS5 ber-password nggak bisa dikirim WebView Android.")
+        step(4, "Di app: Manage \u2192 Proxy di baris akun, paste baris itu, tap \u201cFill the fields from this\u201d, lalu \u201cTest connection\u201d. Kalau \u201cProxy reachable\u201d, tap Save.")
+        step(5, "Buka akunnya, halamannya reload sekali, setelah itu semua trafik akun itu lewat proxy. Login tetap aman.")
+        bullet("Jangan pakai proxy gratis buat akun yang sudah login: yang punya proxy bisa lihat kamu connect ke mana, IP-nya dipakai ribuan orang dan biasanya sudah kena flag/banned.")
+        bullet("Limit Android: proxy berlaku buat seluruh app, jadi app ini ganti proxy mengikuti akun yang lagi dipakai, dan group chat yang proxynya beda-beda jalan gantian (Queued), bukan barengan \u2014 biar nggak ada akun yang nyasar lewat proxy akun lain.")
+        note("Kalau proxy mati, akunnya sengaja tidak bisa load daripada diam-diam pakai IP asli kamu. Perbaiki proxynya, atau matikan switch-nya buat balik ke koneksi biasa.")
 
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))

@@ -39,6 +39,16 @@ export interface MuseAccountRecord {
   lastSyncedAtMs: number | null;
   pinned?: boolean;
   tags?: string[];
+  /** Per-account auto-approve opt-in, default off. Local only. */
+  autoApprove?: boolean;
+}
+
+export interface AutoApproveLogEntry {
+  id: string;
+  accountId: string;
+  alias: string;
+  atMs: number;
+  label: string;
 }
 
 export interface QuickPromptRecord {
@@ -383,4 +393,5 @@ export interface ManagerSnapshot {
   updateState?: UpdateState;
   downloads?: DownloadItemRecord[];
   relayState?: RelayState;
+  autoApproveLog?: AutoApproveLogEntry[];
 }

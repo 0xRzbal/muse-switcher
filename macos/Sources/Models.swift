@@ -39,11 +39,16 @@ struct MuseAccountRecord: Codable, Equatable {
   var pinned: Bool = false
   var tags: [String] = []
   var emailLocked: Bool = false
+  /// Per-account auto-approve opt-in (v1.7.6). Default OFF: only an
+  /// account the user explicitly marked auto-clicks one-time tool
+  /// approvals. Local to this device — stripped from every backup/sync
+  /// payload and never present in the plain cookie backup.
+  var autoApprove: Bool = false
 
   enum CodingKeys: String, CodingKey {
     case id, alias, email, displayName, note, createdAtMs, autoAlias, proxyUrl, timezone
     case avatarUrl, quotaText, quotaPercent, quotaDetail, authState, cookieExpiresAtMs
-    case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked
+    case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked, autoApprove
   }
 
   init(
@@ -51,7 +56,7 @@ struct MuseAccountRecord: Codable, Equatable {
     createdAtMs: Int64, autoAlias: Bool, proxyUrl: String?, timezone: String?,
     avatarUrl: String?, quotaText: String?, quotaPercent: Int?, quotaDetail: QuotaDetail?,
     authState: String, cookieExpiresAtMs: Int64?, cookieSessionOnly: Bool, lastSyncedAtMs: Int64?,
-    pinned: Bool = false, tags: [String] = [], emailLocked: Bool = false
+    pinned: Bool = false, tags: [String] = [], emailLocked: Bool = false, autoApprove: Bool = false
   ) {
     self.id = id; self.alias = alias; self.email = email; self.displayName = displayName
     self.note = note; self.createdAtMs = createdAtMs; self.autoAlias = autoAlias
@@ -59,7 +64,7 @@ struct MuseAccountRecord: Codable, Equatable {
     self.quotaText = quotaText; self.quotaPercent = quotaPercent; self.quotaDetail = quotaDetail
     self.authState = authState; self.cookieExpiresAtMs = cookieExpiresAtMs
     self.cookieSessionOnly = cookieSessionOnly; self.lastSyncedAtMs = lastSyncedAtMs
-    self.pinned = pinned; self.tags = tags; self.emailLocked = emailLocked
+    self.pinned = pinned; self.tags = tags; self.emailLocked = emailLocked; self.autoApprove = autoApprove
   }
 
   init(from decoder: Decoder) throws {
@@ -84,6 +89,7 @@ struct MuseAccountRecord: Codable, Equatable {
     pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
     tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
     emailLocked = try c.decodeIfPresent(Bool.self, forKey: .emailLocked) ?? false
+    autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
   }
 }
 
@@ -101,6 +107,16 @@ struct AccountPageError: Codable, Equatable {
 struct AccountBotState: Codable, Equatable {
   var accountId: String
   var status: String // "idle" | "working" | "needs_auth"
+}
+
+/// One auto-approved click, for the audit log. Time + account + the
+/// button label only — never the approval card's text.
+struct AutoApproveLogEntry: Codable, Equatable {
+  var id: String
+  var accountId: String
+  var alias: String
+  var atMs: Int64
+  var label: String
 }
 
 struct DownloadItemRecord: Codable, Equatable {
@@ -592,22 +608,26 @@ struct MuseStoreFile: Codable {
   var quickPrompts: [QuickPromptRecord]
   var siteAdapterOverrides: [SiteAdapterConfig]
   var settings: AppSettings
+  /// Audit log of auto-approved clicks (newest last, capped). Local only:
+  /// not part of any backup/sync payload.
+  var autoApproveLog: [AutoApproveLogEntry] = []
 
   enum CodingKeys: String, CodingKey {
     case version, accounts, lastActiveAccountId, groupChats, externalAgents
-    case skills, plugins, quickPrompts, siteAdapterOverrides, settings
+    case skills, plugins, quickPrompts, siteAdapterOverrides, settings, autoApproveLog
   }
 
   init(
     version: Int, accounts: [MuseAccountRecord], lastActiveAccountId: String?,
     groupChats: [GroupChatRecord], externalAgents: [ExternalAgentRecord],
     skills: [SkillRecord], plugins: [PluginRecord], quickPrompts: [QuickPromptRecord] = defaultQuickPrompts(),
-    siteAdapterOverrides: [SiteAdapterConfig], settings: AppSettings
+    siteAdapterOverrides: [SiteAdapterConfig], settings: AppSettings,
+    autoApproveLog: [AutoApproveLogEntry] = []
   ) {
     self.version = version; self.accounts = accounts; self.lastActiveAccountId = lastActiveAccountId
     self.groupChats = groupChats; self.externalAgents = externalAgents
     self.skills = skills; self.plugins = plugins; self.quickPrompts = quickPrompts
-    self.siteAdapterOverrides = siteAdapterOverrides; self.settings = settings
+    self.siteAdapterOverrides = siteAdapterOverrides; self.settings = settings; self.autoApproveLog = autoApproveLog
   }
 
   init(from decoder: Decoder) throws {
@@ -622,6 +642,7 @@ struct MuseStoreFile: Codable {
     quickPrompts = try c.decodeIfPresent([QuickPromptRecord].self, forKey: .quickPrompts) ?? defaultQuickPrompts()
     siteAdapterOverrides = try c.decodeIfPresent([SiteAdapterConfig].self, forKey: .siteAdapterOverrides) ?? []
     settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? defaultSettings()
+    autoApproveLog = try c.decodeIfPresent([AutoApproveLogEntry].self, forKey: .autoApproveLog) ?? []
   }
 }
 
@@ -651,6 +672,7 @@ struct ManagerSnapshot: Codable {
   var updateState: UpdateState
   var downloads: [DownloadItemRecord]
   var relayState: RelayState
+  var autoApproveLog: [AutoApproveLogEntry]
 }
 
 func defaultQuickPrompts() -> [QuickPromptRecord] {
@@ -767,7 +789,7 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
       id: "builtin-auto-approve",
       name: "Auto-approve Tool Permissions",
       version: "1.0.0",
-      description: "Automatically detects one-time tool/command authorization popups on the Muse page and clicks “Allow”, while strictly blocking high-risk actions such as deleting, signing out, paying, or changing passwords.",
+      description: "Per-account opt-in (off by default): mark an account in its settings and only that account auto-clicks one-time tool “Allow” buttons. Payment, sending mail/messages, deleting, passwords and anything ambiguous always stay manual. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.",
       author: "Muse Switcher",
       builtin: true,
       enabled: false,
@@ -1000,8 +1022,14 @@ enum StorePersistence {
       parsed.settings.pauseBackgroundConnections = true
       migrated = true
     }
+    // v1.7.6: auto-approve is per-account opt-in only. The old global
+    // switch (settings.autoApprove / plugin enabled) no longer enables
+    // anything; force it off so no account auto-approves until the user
+    // marks that account. Plugin config (cooldown, extra danger words)
+    // still applies to marked accounts.
+    parsed.settings.autoApprove = false
     if let idx = parsed.plugins.firstIndex(where: { $0.id == "builtin-auto-approve" }) {
-      parsed.plugins[idx].enabled = parsed.settings.autoApprove
+      parsed.plugins[idx].enabled = false
     }
     for i in parsed.accounts.indices {
       if parsed.accounts[i].authState == "authenticated" && parsed.accounts[i].alias.hasPrefix("Account awaiting sign-in") {
