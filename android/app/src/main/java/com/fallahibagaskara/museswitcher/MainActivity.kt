@@ -2474,7 +2474,6 @@ class MainActivity : Activity() {
         }, ui.lp(ui.wrap))
         col.addView(titleRow)
         col.addView(ui.spacer(16))
-        col.addView(ui.mutedLabel("Satu prompt ke beberapa akun, jawaban berdampingan. Maks ${GroupEngine.MAX_CONCURRENT} akun jalan bersamaan; sisanya antre."))
         col.addView(ui.spacer(14))
         col.addView(ui.button("+ Grup baru", primary = true) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
