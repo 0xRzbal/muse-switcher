@@ -232,6 +232,28 @@ data class AccountProxySettings(
     }
 }
 
+/**
+ * rzbal fork: built-in relay presets. The relay (relay.rzbal.xyz) is an
+ * HTTP CONNECT proxy whose username selects the exit: "fr" leaves from
+ * France, "us" leaves from Chicago via the Simular Box agent. The
+ * password is compiled in from CI (BuildConfig); without it the presets
+ * are inert and accounts stay direct.
+ */
+object RelayDefaults {
+    const val HOST = "relay.rzbal.xyz"
+    const val HTTP_PORT = 18082
+
+    val password: String get() = BuildConfig.RELAY_PROXY_PASSWORD
+    val available: Boolean get() = password.isNotEmpty()
+
+    fun settings(via: String): AccountProxySettings =
+        AccountProxySettings(true, ProxyType.HTTP, HOST, HTTP_PORT, via, null)
+
+    fun presetText(via: String): String = "http://$via@$HOST:$HTTP_PORT"
+
+    fun isRelayHost(host: String): Boolean = host.equals(HOST, ignoreCase = true)
+}
+
 /** Proxy field validation + provider-string parsing, mirrored from iOS. */
 object ProxyLogic {
 

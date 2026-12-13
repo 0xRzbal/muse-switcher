@@ -35,16 +35,26 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.fallahibagaskara.museswitcher"
+        applicationId = "xyz.rzbal.museswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 41
-        versionName = "1.8.0"
+        versionCode = 42
+        versionName = "1.8.1"
+        // rzbal fork: built-in relay proxy password (CI secret; empty in
+        // public builds, where the relay presets simply stay unfilled).
+        val relayPassword = System.getenv("RELAY_PROXY_PASSWORD") ?: ""
+        buildConfigField("String", "RELAY_PROXY_PASSWORD", "\"$relayPassword\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {
+                // rzbal fork signs with the shared PKCS12 keystore.
+                storeType = "PKCS12"
                 storeFile = releaseKeystore
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""

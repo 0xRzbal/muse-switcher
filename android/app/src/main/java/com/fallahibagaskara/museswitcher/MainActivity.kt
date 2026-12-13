@@ -1636,7 +1636,13 @@ class MainActivity : Activity() {
         // null after alerting when the text does not parse.
         fun parsedProxy(): Pair<AccountProxySettings?, String?>? {
             val text = proxyInput.text.toString().trim()
-            if (text.isEmpty()) return null to null
+            if (text.isEmpty()) {
+                // rzbal fork: new accounts default to the FR relay exit so
+                // even the first sign-in leaves from a supported region.
+                return if (RelayDefaults.available) {
+                    RelayDefaults.settings("fr") to RelayDefaults.password
+                } else null to null
+            }
             val parsed = ProxyLogic.parse(text)
             if (parsed == null) {
                 alert("Proxy address not recognised",
@@ -1645,7 +1651,11 @@ class MainActivity : Activity() {
                         "normal connection. The proxy tutorial shows examples.")
                 return null
             }
-            return parsed.first to parsed.second
+            // Relay preset without a typed password: use the built-in one.
+            val password = if (parsed.second.isNullOrEmpty() &&
+                RelayDefaults.isRelayHost(parsed.first.host) && RelayDefaults.available
+            ) RelayDefaults.password else parsed.second
+            return parsed.first to password
         }
         fun withProxy(acc: MuseAccount, parsed: Pair<AccountProxySettings?, String?>) {
             val settings = parsed.first ?: return
@@ -1672,9 +1682,21 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(10)); col.addView(proxyInput)
         col.addView(ui.spacer(6))
         col.addView(ui.mutedLabel(
-            "Optional dedicated proxy for this account only. Leave empty for your normal " +
-                "connection. Never use a free proxy for a logged-in account.", 12f))
+            "Dedicated proxy for this account only. Empty = built-in FR relay " +
+                "(France exit). For a brand-new Muse account pick US relay before " +
+                "signing in \u2014 new accounts get risk-flagged from datacenter IPs.", 12f))
         col.addView(ui.spacer(6))
+        if (RelayDefaults.available) {
+            val presetRow = ui.row()
+            presetRow.addView(ui.button("FR relay") {
+                proxyInput.setText(RelayDefaults.presetText("fr"))
+            }, ui.lp(0, weight = 1f, end = 8))
+            presetRow.addView(ui.button("US relay") {
+                proxyInput.setText(RelayDefaults.presetText("us"))
+            }, ui.lp(0, weight = 1f))
+            col.addView(presetRow)
+            col.addView(ui.spacer(6))
+        }
         col.addView(ui.button("How do I get a proxy?") {
             proxyTutorialReturn = Screen.AddAccount
             show(Screen.ProxyTutorial)
@@ -2019,6 +2041,24 @@ class MainActivity : Activity() {
             show(Screen.ProxyTutorial)
         }, ui.lp(0, weight = 1f))
         col.addView(pasteRow)
+        col.addView(ui.spacer(8))
+        if (RelayDefaults.available) {
+            val presetRow = ui.row()
+            fun fillRelay(via: String) {
+                enabledCheck.isChecked = true
+                type = ProxyType.HTTP; drawTypeChips()
+                hostInput.setText(RelayDefaults.HOST)
+                portInput.setText(RelayDefaults.HTTP_PORT.toString())
+                userInput.setText(via)
+                passInput.setText(RelayDefaults.password)
+                toast("Relay $via filled in. Test the connection, then Save.")
+            }
+            presetRow.addView(ui.button("FR relay") { fillRelay("fr") },
+                ui.lp(0, weight = 1f, end = 8))
+            presetRow.addView(ui.button("US relay") { fillRelay("us") },
+                ui.lp(0, weight = 1f))
+            col.addView(presetRow)
+        }
         col.addView(ui.spacer(16))
 
         val testLabel = ui.mutedLabel("", 14f)
