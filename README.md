@@ -99,6 +99,14 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.7.7
+
+- **Publish-action approval cards** — cards whose button says "Post
+  photo", "Publish", "Upload" (instead of "Allow") are now recognised
+  and auto-approved in Filtered and Full modes on all four platforms.
+- **iOS keep-awake banner** no longer covers the back button or the
+  account switcher.
+
 ### New in v1.7.6
 
 - **Per-account auto-approve (all four platforms)** — opt-in per account
