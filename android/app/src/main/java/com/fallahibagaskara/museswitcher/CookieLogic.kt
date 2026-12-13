@@ -269,7 +269,10 @@ object CookieLogic {
             added.add(MuseAccount(
                 name = name, email = email,
                 colorHex = accountPalette[(existing.size + added.size) % accountPalette.size],
-                cookies = cookies
+                cookies = cookies,
+                // rzbal fork: imported accounts ride the FR relay by
+                // default so they never load direct from Indonesia.
+                proxy = if (RelayDefaults.available) RelayDefaults.settings(false) else null
             ))
         }
         return BackupImport(added, skipped, true)

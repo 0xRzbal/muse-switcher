@@ -417,7 +417,7 @@ class MainActivity : Activity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         uiLayer.removeAllViews()
         val view = when (s) {
-            Screen.Dashboard -> dashboardScreen()
+            Screen.Dashboard -> { dashboardSignature = currentDashboardSignature(); dashboardScreen() }
             Screen.AddAccount -> addAccountScreen()
             Screen.Manage -> manageScreen()
             Screen.Tutorial -> tutorialScreen()
@@ -518,11 +518,37 @@ class MainActivity : Activity() {
         }
     }
 
+    private var dashboardSignature: String = ""
+
+    private fun currentDashboardSignature(): String {
+        val sb = StringBuilder()
+        sb.append(store.accounts.size).append('|')
+        for (acc in store.accounts) {
+            sb.append(acc.id).append(':').append(acc.name).append(':')
+                .append(acc.cookies.size).append(':')
+                .append(acc.proxy?.badgeText ?: "-").append(':')
+                .append(acc.autoApprove).append('|')
+            val q = store.quota[acc.id]
+            sb.append(q?.checkedAt ?: 0).append(':')
+                .append(q?.planRemainingPercent ?: -1).append(':')
+                .append(q?.extraRemainingPercent ?: -1).append(':')
+                .append(webViews.quota.isRefreshing(acc.id)).append('|')
+        }
+        sb.append(updateInfo?.version ?: "-")
+        return sb.toString()
+    }
+
     /** Streaming/quota updates: patch the thread in place, redraw simple screens. */
     private fun refreshSoft() {
         when (val s = screen) {
             is Screen.Thread -> updateThread(s.groupId)
-            Screen.Dashboard -> if (!engine.isRunning) show(Screen.Dashboard)
+            Screen.Dashboard -> if (!engine.isRunning) {
+                val sig = currentDashboardSignature()
+                if (sig != dashboardSignature) {
+                    dashboardSignature = sig
+                    show(Screen.Dashboard)
+                }
+            }
             else -> { }
         }
         if (engine.isRunning) {
@@ -665,234 +691,116 @@ class MainActivity : Activity() {
         return col
     }
 
-    /** rzbal fork bottom navigation: Chat (accounts) / Grup (group chats). */
+    /** rzbal fork bottom navigation: floating Chat / Grup pill. */
     private fun bottomNav(grupActive: Boolean): View {
-        val bar = LinearLayout(this).apply {
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setBackgroundColor(ui.card)
-            setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12))
+            setBackgroundColor(ui.bg)
+            setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(12))
+        }
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = ui.rounded(ui.card, 24)
+            setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         }
         fun tab(label: String, active: Boolean, target: Screen): View {
             val b = ui.button(label, primary = active) { show(target) }
             return b
         }
-        bar.addView(tab("Chat", !grupActive, Screen.Dashboard), ui.lp(0, weight = 1f, end = 8))
-        bar.addView(tab("Grup", grupActive, Screen.Groups), ui.lp(0, weight = 1f))
-        return bar
+        pill.addView(tab("Chat", !grupActive, Screen.Dashboard), ui.lp(0, weight = 1f, end = 6))
+        pill.addView(tab("Grup", grupActive, Screen.Groups), ui.lp(0, weight = 1f))
+        outer.addView(pill, LinearLayout.LayoutParams(ui.match, ui.wrap))
+        return outer
     }
 
     private fun dashboardScreen(): View {
         val col = ui.column()
-        // rzbal fork: two-title header (Muse / Grup), gear opens Settings.
+        val n = store.accounts.size
+        val loggedIn = store.accounts.count { it.cookies.isNotEmpty() }
+
+        // Header: title + count, gear (Settings), + (add account).
         val titleRow = ui.row()
         val titleCol = ui.column()
-        titleCol.addView(ui.title("Muse", 27f))
-        titleCol.addView(ui.mutedLabel("${store.accounts.size} akun", 13f))
+        titleCol.addView(ui.title("Muse", 26f))
+        titleCol.addView(ui.mutedLabel(
+            if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login", 13f))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
         titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
         titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.wrap))
         col.addView(titleRow)
         col.addView(ui.spacer(16))
 
-        // Update banner: only when a strictly newer release is known
-        // and that version was not dismissed with Later. With 1.7.6
-        // installed and v1.7.5 the latest release, updateInfo is null
-        // and nothing is drawn here.
         updateInfo?.let { info ->
             col.addView(updateBanner(info))
             col.addView(ui.spacer(16))
         }
 
-        // Fixed dashboard order: summary, Check for updates, Group
-        // Chats, search, swipeable account cards, Backup, then
-        // Auto-approve. Feature sections are static full-width cards;
-        // only account cards swipe sideways. Their inners are created
-        // here and populated below, then attached in display order.
-        // Account cards are narrower than the window (page padding
-        // 18dp a side), so one shows in full and the next peeks in.
-        val configWidthDp = resources.configuration.screenWidthDp
-        dashboardWidthDp = configWidthDp
-        val screenDp = if (configWidthDp > 0) configWidthDp.toFloat()
-        else resources.displayMetrics.widthPixels /
-            resources.displayMetrics.density
-        val carouselCardWidth = ui.dp(
-            minOf(340f, (screenDp - 72f).coerceAtLeast(220f)).toInt())
-        if (store.accounts.isEmpty()) {
-            // iOS emptyState.
+        if (n == 0) {
             val empty = ui.column()
             empty.gravity = Gravity.CENTER_HORIZONTAL
-            empty.addView(ui.gradientTile("👥", 84, 34f, 42))
+            empty.addView(ui.gradientTile("\uD83D\uDC65", 84, 34f, 42))
             empty.addView(ui.spacer(16))
-            empty.addView(ui.label("No accounts yet", 20f, ui.text, true))
+            empty.addView(ui.label("Belum ada akun", 20f, ui.text, true))
             empty.addView(ui.spacer(6))
             val desc = ui.mutedLabel(
-                "Add your first Muse account and switch between accounts without logging in again. " +
-                    "Each one keeps its own isolated session, with the real desktop muse.ai.", 15f)
+                "Tambahkan akun Muse pertama, atau import backup cookies dari app lama — tanpa login ulang.", 15f)
             desc.gravity = Gravity.CENTER
             empty.addView(desc)
             empty.addView(ui.spacer(16))
-            empty.addView(ui.button("+ Add account", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.match))
+            empty.addView(ui.button("+ Tambah akun", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.match))
             empty.addView(ui.spacer(8))
-            empty.addView(ui.textButton("Import a backup instead") { pickImportFile() })
+            empty.addView(ui.textButton("Import backup") { pickImportFile() })
             col.addView(ui.cardView(empty))
-            col.addView(ui.spacer(24))
         } else {
-            // ---- Summary card (iOS DashboardView.summaryCard) ----
-            val n = store.accounts.size
-            val heroInner = ui.column()
-            val headRow = ui.row()
-            val headCol = ui.column()
-            headCol.addView(ui.whiteLabel(if (n == 1) "1 account" else "$n accounts", 20f, bold = true))
-            headCol.addView(ui.spacer(2))
-            val loggedIn = store.accounts.count { it.cookies.isNotEmpty() }
-            val checked = store.accounts.count { store.quota[it.id] != null }
-            headCol.addView(ui.whiteLabel("$loggedIn logged in · $checked quota checked", 15f, alpha = 217))
-            headRow.addView(headCol, ui.lp(0, weight = 1f))
-            if (webViews.liveIds().isNotEmpty()) {
-                val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
-                val pill = ui.ghostPillButton(if (refreshing) "↻ Refreshing…" else "↻ Quota") { refreshLiveQuota() }
-                if (refreshing) { pill.isEnabled = false; pill.alpha = 0.6f }
-                headRow.addView(pill)
-            }
-            heroInner.addView(headRow)
-            heroInner.addView(ui.spacer(14))
-            heroInner.addView(ui.dividerWhite())
-            heroInner.addView(ui.spacer(14))
+            // Slim summary strip: most-quota account + quota refresh.
             val best = store.accounts.mapNotNull { acc ->
                 store.quota[acc.id]?.planRemainingPercent?.let { acc to it }
             }.maxByOrNull { it.second }
+            val strip = ui.row()
+            strip.addView(ui.gradientTile("\u26A1", 40, 18f, 12))
+            val stripCol = ui.column()
             if (best != null) {
-                val r = ui.row()
-                r.addView(ui.ghostCircle("⚡", 36, 16f))
-                val bestCol = ui.column()
-                bestCol.addView(ui.whiteLabel("Most quota left", 12f, alpha = 217, bold = true))
-                bestCol.addView(ui.spacer(1))
-                bestCol.addView(ui.whiteLabel("${best.first.name} — ${best.second}% left", 17f, bold = true))
-                r.addView(bestCol, ui.lp(0, weight = 1f, start = 12))
-                r.addView(ui.whitePillButton("Open") { show(Screen.Account(best.first.id)) })
-                heroInner.addView(r)
+                stripCol.addView(ui.mutedLabel("Kuota terbanyak", 12f))
+                stripCol.addView(ui.label("${best.first.name} — ${best.second}% tersisa", 15f, ui.text, true))
             } else {
-                val r = ui.row()
-                r.addView(ui.whiteLabel("◉", 15f, alpha = 230))
-                r.addView(ui.whiteLabel(
-                    "Open an account and its quota will show up here.", 15f, alpha = 230),
-                    ui.lp(0, weight = 1f, start = 8))
-                heroInner.addView(r)
+                stripCol.addView(ui.label("Kuota belum dicek", 15f, ui.text, true))
+                stripCol.addView(ui.mutedLabel("Buka akun untuk memuat kuotanya", 12f))
             }
-            col.addView(ui.heroCard(heroInner))
-            col.addView(ui.spacer(24))
-        }
+            strip.addView(stripCol, ui.lp(0, weight = 1f, start = 12))
+            if (webViews.liveIds().isNotEmpty()) {
+                val refreshing = store.accounts.any { webViews.quota.isRefreshing(it.id) }
+                val pill = ui.ghostPillButton(if (refreshing) "\u21BB Memuat…" else "\u21BB Kuota") { refreshLiveQuota() }
+                if (refreshing) { pill.isEnabled = false; pill.alpha = 0.6f }
+                strip.addView(pill)
+            }
+            col.addView(ui.cardView(strip) { best?.let { show(Screen.Account(it.first.id)) } })
+            col.addView(ui.spacer(20))
 
-        if (store.accounts.isNotEmpty()) {
-            val n = store.accounts.size
-            // ---- Accounts header (iOS DashboardView.accountsSection) ----
+            // Accounts header.
             val accHead = ui.row()
-            accHead.addView(ui.label("Accounts", 17f, ui.text, true))
-            val accountsCountPill = ui.countPill("$n")
-            accHead.addView(accountsCountPill, ui.lp(ui.wrap, start = 8))
-            // Height must be an explicit 0, never WRAP_CONTENT: spacer() is a
-            // plain View, and a plain View measured AT_MOST takes the whole
-            // spec size (View.getDefaultSize), so lp(0, weight = 1f) — whose
-            // height defaults to WRAP_CONTENT — inflated this row to all the
-            // height left in the viewport whenever the dashboard content was
-            // shorter than the screen (fillViewport remeasure), pushing the
-            // account cards below the fold with no scroll range. With two
-            // accounts the content exceeded the viewport, no remeasure
-            // happened, and the cards appeared — the reported bug.
+            accHead.addView(ui.label("Akun", 17f, ui.text, true))
+            accHead.addView(ui.countPill("$n"), ui.lp(ui.wrap, start = 8))
             accHead.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
-            accHead.addView(ui.textButton("Manage") { manageSelected.clear(); show(Screen.Manage) })
+            accHead.addView(ui.textButton("Kelola") { manageSelected.clear(); show(Screen.Manage) })
             col.addView(accHead)
             col.addView(ui.spacer(12))
 
-            // Account cards swipe sideways: one card in full, the
-            // next peeking in. Search (above
-            // the row) filters them by name or email, case-insensitive,
-            // in place — visibility toggles only, no dashboard rebuild,
-            // so focus and keyboard stay put. Display only: account
-            // data and order are untouched, Manage/reorder unchanged.
-            val accountsRow = ui.row()
-            accountsRow.gravity = Gravity.TOP
-            accountsRow.clipChildren = false
-            val accountsCarousel = HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                clipToPadding = false
-                clipChildren = false
-                setPadding(0, ui.dp(4), 0, ui.dp(4))
-                addView(accountsRow)
-            }
-            val accountCardViews = mutableListOf<Pair<View, String>>()
-            val noSearchResults = ui.mutedLabel("", 14f)
-            noSearchResults.visibility = View.GONE
-            val noSearchSpacer = ui.spacer(12)
-            noSearchSpacer.visibility = View.GONE
-            fun applyAccountSearch() {
-                val query = accountSearchQuery.trim().lowercase()
-                var shown = 0
-                for ((card, haystack) in accountCardViews) {
-                    val match = query.isEmpty() || haystack.contains(query)
-                    card.visibility = if (match) View.VISIBLE else View.GONE
-                    if (match) shown++
-                }
-                accountsCountPill.text =
-                    if (shown == n) "$n" else "$shown of $n"
-                if (shown == 0 && query.isNotEmpty()) {
-                    noSearchResults.text =
-                        "No accounts match \"${accountSearchQuery.trim()}\". " +
-                            "Try a different name or email, or clear the search " +
-                            "to see all $n accounts."
-                    noSearchResults.visibility = View.VISIBLE
-                    noSearchSpacer.visibility = View.VISIBLE
-                } else {
-                    noSearchResults.visibility = View.GONE
-                    noSearchSpacer.visibility = View.GONE
-                }
-                // Back to the first match: a filtered row must never
-                // sit scrolled past its end showing blank space.
-                accountsCarousel.post { accountsCarousel.scrollTo(0, 0) }
-            }
-            val searchRow = ui.row()
-            val searchInput = ui.input("Search accounts by name or email", accountSearchQuery)
-            searchInput.imeOptions = EditorInfo.IME_ACTION_SEARCH
-            searchInput.setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
-                        as InputMethodManager
-                    imm.hideSoftInputFromWindow(searchInput.windowToken, 0)
-                    searchInput.clearFocus()
-                    true
-                } else false
-            }
-            searchInput.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    accountSearchQuery = s?.toString() ?: ""
-                    applyAccountSearch()
-                }
-            })
-            searchRow.addView(searchInput, ui.lp(0, weight = 1f))
-            searchRow.addView(ui.button("✕") {
-                searchInput.setText("")
-            }, ui.lp(ui.wrap, start = 8))
-            col.addView(searchRow)
-            col.addView(ui.spacer(12))
-            col.addView(noSearchResults)
-            col.addView(noSearchSpacer)
-            col.addView(accountsCarousel)
-
+            // Vertical full-width account cards.
             for (acc in store.accounts) {
                 val inner = ui.column()
                 val r = ui.row()
-                r.addView(ui.avatar(acc.name, acc.colorHex, 52))
+                r.addView(ui.avatar(acc.name, acc.colorHex, 48))
                 val names = ui.column()
-                names.addView(ui.label(acc.name, 17f, ui.text, true))
+                names.addView(ui.label(acc.name, 16f, ui.text, true))
                 names.addView(ui.mutedLabel(
-                    acc.email ?: if (acc.cookies.isNotEmpty()) "Logged in" else "Not logged in", 15f))
-                acc.proxy?.let { proxy ->
-                    names.addView(ui.spacer(4))
-                    names.addView(ui.badge(proxy.badgeText, proxy.enabled),
-                        ui.lp(ui.wrap))
+                    acc.email ?: if (acc.cookies.isNotEmpty()) "Login" else "Belum login", 13f))
+                names.addView(ui.spacer(4))
+                val proxy = acc.proxy
+                if (proxy != null) {
+                    names.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap))
+                } else {
+                    names.addView(ui.badge("Direct — tanpa relay", false), ui.lp(ui.wrap))
                 }
                 r.addView(names, ui.lp(0, weight = 1f, start = 12))
                 if (webViews.quota.isRefreshing(acc.id)) {
@@ -904,38 +812,25 @@ class MainActivity : Activity() {
                 if (acc.autoApprove) {
                     inner.addView(ui.spacer(8))
                     inner.addView(ui.label(
-                        "🛡 Auto-approve ${acc.autoApproveModeLabel} — tool Allow buttons are clicked automatically",
-                        13f, ui.warn, true))
+                        "\uD83D\uDEE1 Auto-approve ${acc.autoApproveModeLabel}", 13f, ui.warn, true))
                 }
-                inner.addView(ui.spacer(14))
+                inner.addView(ui.spacer(12))
                 inner.addView(quotaRows(acc))
-                val accountCard = ui.cardView(inner) { show(Screen.Account(acc.id)) }
-                accountCard.layoutParams = LinearLayout.LayoutParams(
-                    carouselCardWidth, ViewGroup.LayoutParams.MATCH_PARENT
-                ).apply { marginEnd = ui.dp(12) }
-                accountCard.contentDescription = acc.name
-                // Long-press opens the same Manage screen as the
-                // Manage button (rename / reorder / proxy / delete);
-                // a plain tap still opens the account.
-                accountCard.setOnLongClickListener {
+                val card = ui.cardView(inner) { show(Screen.Account(acc.id)) }
+                card.contentDescription = acc.name
+                card.setOnLongClickListener {
                     manageSelected.clear(); show(Screen.Manage); true
                 }
-                accountsRow.addView(accountCard)
-                accountCardViews.add(Pair(
-                    accountCard,
-                    (acc.name + " " + (acc.email ?: "")).lowercase()))
+                col.addView(card)
+                col.addView(ui.spacer(12))
             }
-            applyAccountSearch()
         }
 
-        col.addView(ui.spacer(12))
-        col.addView(ui.mutedLabel(
-            "Multi-Muse ${currentVersion ?: ""} · Android", 11f))
+        col.addView(ui.mutedLabel("Multi-Muse ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(24))
         return ui.scroll(page)
     }
-
 
     /** rzbal fork: Settings holds Updates, Backup and Auto-approve. */
     private fun settingsScreen(): View {
@@ -1625,8 +1520,8 @@ class MainActivity : Activity() {
         // Current host, always visible: a contained sign-in may be on an
         // IdP host inside this view, and the user must see which one.
         val routeText = acc.proxy?.takeIf { it.isActive }?.let {
-            " \u00b7 proxy ${it.type.label} ${it.host}:${it.port}"
-        } ?: " \u00b7 direct"
+            " \u00b7 ${it.badgeText}"
+        } ?: " \u00b7 direct (tanpa relay)"
         val hostLabel = ui.mutedLabel(
             (view.url?.let { Uri.parse(it).host } ?: "muse.ai") + routeText, 11f)
         hostLabel.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(4))
@@ -2496,44 +2391,59 @@ class MainActivity : Activity() {
 
     private fun groupsScreen(): View {
         val col = ui.column()
-        // rzbal fork: two-title header, Grup side.
         val titleRow = ui.row()
         val titleCol = ui.column()
-        titleCol.addView(ui.title("Grup", 27f))
+        titleCol.addView(ui.title("Grup", 26f))
         titleCol.addView(ui.mutedLabel("${store.groups.size} grup", 13f))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
         titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
         titleRow.addView(ui.button("+", primary = true) {
-            if (store.accounts.isEmpty()) toast("Add at least one account first.")
+            if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
         }, ui.lp(ui.wrap))
         col.addView(titleRow)
-        col.addView(ui.spacer(8))
-        col.addView(ui.mutedLabel("One prompt to several accounts, answers side by side. Prompts go into each account's chat that is already open, like the Mac app — a group does not start new muse.ai chats. At most ${GroupEngine.MAX_CONCURRENT} accounts run at once; the rest queue."))
-        col.addView(ui.spacer(14))
-        col.addView(ui.button("+ New group", primary = true) {
-            if (store.accounts.isEmpty()) toast("Add at least one account first.")
-            else show(Screen.GroupSettings(null))
-        })
         col.addView(ui.spacer(16))
-        if (store.groups.isEmpty()) col.addView(ui.mutedLabel("No groups yet."))
+        col.addView(ui.mutedLabel("Satu prompt ke beberapa akun, jawaban berdampingan. Maks ${GroupEngine.MAX_CONCURRENT} akun jalan bersamaan; sisanya antre."))
+        col.addView(ui.spacer(14))
+        col.addView(ui.button("+ Grup baru", primary = true) {
+            if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
+            else show(Screen.GroupSettings(null))
+        }, ui.lp(ui.match))
+        col.addView(ui.spacer(16))
+        if (store.groups.isEmpty()) {
+            val empty = ui.column()
+            empty.gravity = Gravity.CENTER_HORIZONTAL
+            empty.addView(ui.gradientTile("\uD83D\uDC65", 72, 30f, 36))
+            empty.addView(ui.spacer(12))
+            empty.addView(ui.label("Belum ada grup", 17f, ui.text, true))
+            empty.addView(ui.spacer(4))
+            val d = ui.mutedLabel("Buat grup untuk mengirim satu prompt ke beberapa akun sekaligus.", 14f)
+            d.gravity = Gravity.CENTER
+            empty.addView(d)
+            col.addView(ui.cardView(empty))
+        }
         for (group in store.groups) {
             val inner = ui.column()
             val r = ui.row()
-            r.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true), ui.lp(0, weight = 1f))
+            r.addView(ui.gradientTile("\uD83D\uDC65", 44, 20f, 13))
+            val names = ui.column()
+            names.addView(ui.label(group.name.ifEmpty { "Grup" }, 16f, ui.text, true))
+            val memberNames = group.members.mapNotNull { store.account(it.accountId)?.name }
+            names.addView(ui.mutedLabel(
+                "${memberNames.size} anggota" +
+                    if (memberNames.isNotEmpty()) ": " + memberNames.joinToString(", ") else "", 13f))
+            r.addView(names, ui.lp(0, weight = 1f, start = 12))
             r.addView(ui.chip(group.workflowMode.label, false) { show(Screen.Thread(group.id)) })
             inner.addView(r)
-            inner.addView(ui.spacer(6))
-            val names = group.members.mapNotNull { store.account(it.accountId)?.name }
+            inner.addView(ui.spacer(8))
+            val running = engine.runningGroupId == group.id
             inner.addView(ui.mutedLabel(
-                "${names.size} member(s)" + if (names.isNotEmpty()) ": " + names.joinToString(", ") else ""))
-            inner.addView(ui.mutedLabel("${group.messages.size} message(s)" +
-                if (engine.runningGroupId == group.id) " · round running…" else "", 12f))
+                "${group.messages.size} pesan" + if (running) " · ronde berjalan…" else "", 12f))
             col.addView(ui.cardView(inner) { show(Screen.Thread(group.id)) })
             col.addView(ui.spacer(12))
         }
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(24))
         return ui.scroll(page)
     }
 
