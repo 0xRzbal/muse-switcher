@@ -24,10 +24,13 @@ import org.json.JSONArray
  * away from the phone. It owns up to [MAX_ACCOUNTS] hidden WebViews
  * (one per auto-approve account, bound to that account's profile,
  * laid out at phone size so approval buttons have real geometry),
- * loads the last muse.ai page the user had open for each account,
- * and lets the same vetted watcher script click one-time Allow
- * buttons. Safety rules are unchanged: the script itself refuses
- * payment/send/delete/password/"Always allow" cards.
+ * loads the muse.ai root page — the global shell whose Approvals
+ * panel surfaces pending cards from every chat, not just the last
+ * chat the user happened to open — and lets the watcher script
+ * (Filtered or Full, per account; "Always allow" never clicked) open
+ * that panel itself and click one-time Allow buttons. When more
+ * than [MAX_ACCOUNTS] accounts are ON, the watched batch rotates
+ * every 60 seconds.
  *
  * Accounts with an active proxy are skipped: Android's proxy is
  * app-wide and this service must never fetch an account's page
@@ -39,6 +42,8 @@ class AutoApproveService : Service() {
     private val views = linkedMapOf<String, WebView>()
     private lateinit var store: AppStore
     private var ticking = false
+    private var rotation = 0
+    private var tickCount = 0
 
     companion object {
         const val ACTION_START = "com.fallahibagaskara.museswitcher.AA_START"
@@ -104,7 +109,7 @@ class AutoApproveService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
-        val accounts = eligibleAccounts()
+        val accounts = watchedAccounts()
         if (accounts.isEmpty()) {
             // Nothing to watch: never linger as a foreground service.
             getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -121,7 +126,7 @@ class AutoApproveService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiped from recents: the whole point is to keep watching.
-        if (isEnabled(this) && eligibleAccounts().isNotEmpty()) {
+        if (isEnabled(this) && watchedAccounts().isNotEmpty()) {
             try { start(this) } catch (e: Exception) { /* system refused; stay stopped */ }
         }
         super.onTaskRemoved(rootIntent)
@@ -146,7 +151,14 @@ class AutoApproveService : Service() {
 
     private fun eligibleAccounts(): List<MuseAccount> =
         store.accounts.filter { it.autoApprove && it.proxy?.isActive != true }
-            .take(MAX_ACCOUNTS)
+
+    /** The batch watched right now: max [MAX_ACCOUNTS], rotating. */
+    private fun watchedAccounts(): List<MuseAccount> {
+        val all = eligibleAccounts()
+        if (all.size <= MAX_ACCOUNTS) return all
+        val start = (rotation * MAX_ACCOUNTS) % all.size
+        return (0 until MAX_ACCOUNTS).map { all[(start + it) % all.size] }
+    }
 
     private fun syncViews(accounts: List<MuseAccount>) {
         val wanted = accounts.map { it.id }.toSet()
@@ -184,14 +196,16 @@ class AutoApproveService : Service() {
         } catch (e: Exception) { }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(
-                view, Scripts(this).autoApprove(true),
+                view, Scripts(this).autoApprove(true, account.autoApproveFull),
                 setOf("https://muse.ai", "https://*.muse.ai")
             )
         }
         view.webViewClient = object : WebViewClient() {
             override fun onPageFinished(v: WebView?, url: String?) {
                 // Fallback injection + flag re-apply, same as foreground.
-                v?.evaluateJavascript(Scripts(this@AutoApproveService).autoApprove(true), null)
+                val full = store.account(account.id)?.autoApproveFull ?: false
+                v?.evaluateJavascript(
+                    Scripts(this@AutoApproveService).autoApprove(true, full), null)
             }
         }
         // Real geometry, never attached: the watcher's visibility and
@@ -201,9 +215,11 @@ class AutoApproveService : Service() {
             android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
         )
         view.layout(0, 0, 1080, 1920)
-        val last = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(lastUrlKey(account.id), null)
-        view.loadUrl(last ?: WebViewManager.MUSE_URL)
+        // Root, not the last-open chat: pending approvals from other
+        // chats/agents only surface in the global Approvals panel,
+        // which the hidden watcher opens itself. Loading a single
+        // chat page was why cards outside that chat never appeared.
+        view.loadUrl(WebViewManager.MUSE_URL)
         return view
     }
 
@@ -215,15 +231,20 @@ class AutoApproveService : Service() {
                 if (!running) { ticking = false; return }
                 // Accounts/settings may have changed while backgrounded.
                 store = AppStore(this@AutoApproveService)
-                val accounts = eligibleAccounts()
+                tickCount++
+                if (tickCount % 12 == 0) rotation++ // rotate batch / 60s
+                val accounts = watchedAccounts()
                 if (accounts.isEmpty()) { shutdown(); ticking = false; return }
                 syncViews(accounts)
                 for ((id, view) in views) {
                     try {
                         view.onResume()
                         view.resumeTimers()
+                        val full = store.account(id)?.autoApproveFull ?: false
                         view.evaluateJavascript(
                             "window.__museAutoApprove = true;" +
+                            "window.__museAutoApproveFull = $full;" +
+                            "window.__museAutoApproveHidden = true;" +
                             "if (typeof window.__museScanAutoApprove === 'function')" +
                             " window.__museScanAutoApprove();", null)
                         drainLog(id, view)

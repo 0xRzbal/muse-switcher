@@ -26,6 +26,13 @@ struct ContentView: View {
     @State private var showDownloadShare = false
     @AppStorage("keepAwakeForAutoApprove") private var keepAwake = false
     @Environment(\.scenePhase) private var scenePhase
+    /// Hidden watcher web views for auto-approve accounts (max 4 at a
+    /// time, rotating every 60s when more accounts are ON), kept in
+    /// the view hierarchy behind the UI so their pages stay alive and
+    /// laid out while the user is on the dashboard or another account.
+    /// The manager owns the WKWebViews; this only mounts them.
+    @State private var watchedWebViews: [UUID: WKWebView] = [:]
+    @State private var watchRotation = 0
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -34,9 +41,50 @@ struct ContentView: View {
                     accountDestination(id: id)
                 }
         }
+        .background {
+            // Behind the (opaque) dashboard / account page: real size
+            // so approval buttons have geometry, never hit-testable,
+            // never shown. The on-screen account is excluded — its own
+            // page is already mounted visibly.
+            ZStack {
+                ForEach(Array(watchedWebViews.keys), id: \.self) { id in
+                    if let webView = watchedWebViews[id] {
+                        MuseWebView(webView: webView)
+                            .frame(width: 393, height: 852)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .onAppear {
             applySelection(store.selection)
             applyKeepAwake()
+            refreshWatchedAccounts()
+        }
+        .onChange(of: store.accounts) { _, _ in refreshWatchedAccounts() }
+        .onChange(of: path) { _, _ in refreshWatchedAccounts() }
+        .task {
+            // Native watcher tick: JS timers in a hidden WKWebView can
+            // be throttled, so scan + drain from here every 5s, and
+            // rotate the watched batch every 60s when more than 4
+            // accounts have auto-approve on.
+            var ticks = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard scenePhase == .active else { continue }
+                ticks += 1
+                if ticks % 12 == 0 {
+                    watchRotation += 1
+                    refreshWatchedAccounts()
+                }
+                let onScreenID = path.last
+                for account in store.accounts where account.autoApprove {
+                    WebViewManager.shared.scanAutoApprove(
+                        accountID: account.id, hidden: account.id != onScreenID)
+                    WebViewManager.shared.drainAutoApproveLog(accountID: account.id)
+                }
+            }
         }
         .onChange(of: keepAwake) { _, _ in applyKeepAwake() }
         .onChange(of: scenePhase) { _, _ in applyKeepAwake() }
@@ -135,6 +183,30 @@ struct ContentView: View {
 
     // MARK: - Destination
 
+    /// Picks the auto-approve accounts watched right now (max 4,
+    /// rotating window when more are ON), creates their web views if
+    /// needed — a never-opened account loads muse.ai root, whose
+    /// global Approvals panel the hidden watcher can open itself —
+    /// and mounts the ones not on screen. Existing pages are never
+    /// navigated or reloaded here.
+    private func refreshWatchedAccounts() {
+        let on = store.accounts.filter { $0.autoApprove }
+        guard !on.isEmpty else {
+            watchedWebViews = [:]
+            return
+        }
+        let start = on.count > 4 ? (watchRotation * 4) % on.count : 0
+        var batch: [MuseAccount] = []
+        for i in 0..<min(4, on.count) {
+            batch.append(on[(start + i) % on.count])
+        }
+        var mounted: [UUID: WKWebView] = [:]
+        for account in batch where account.id != path.last {
+            mounted[account.id] = WebViewManager.shared.webView(for: account)
+        }
+        watchedWebViews = mounted
+    }
+
     /// Keep-awake for auto-approve: iOS suspends background apps, so
     /// the honest mobile mode is "app in front, screen stays on".
     /// The idle timer is restored the moment the toggle goes off or
@@ -231,6 +303,10 @@ struct AccountScreenView: View {
         store.account(id: account.id)?.autoApprove ?? false
     }
 
+    private var autoApproveFull: Bool {
+        store.account(id: account.id)?.autoApproveFull ?? false
+    }
+
     var body: some View {
         MuseWebView(webView: webView)
             .navigationTitle(account.name)
@@ -265,7 +341,12 @@ struct AccountScreenView: View {
                             Button {
                                 store.setAutoApprove(id: account.id, enabled: false)
                             } label: {
-                                Label("Auto-approve ON — turn off", systemImage: "checkmark.shield.fill")
+                                Label("Auto-approve \(autoApproveFull ? "Full" : "Filtered") — turn off", systemImage: "checkmark.shield.fill")
+                            }
+                            Button {
+                                showAutoApproveConfirmation = true
+                            } label: {
+                                Label("Change auto-approve mode…", systemImage: "checkmark.shield")
                             }
                         } else {
                             Button {
@@ -288,13 +369,16 @@ struct AccountScreenView: View {
             .sheet(isPresented: $showSwitcher) {
                 AccountSwitcherView(currentAccountID: account.id)
             }
-            .confirmationDialog("Turn on auto-approve?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
-                Button("Turn on for \(account.name)") {
-                    store.setAutoApprove(id: account.id, enabled: true)
+            .confirmationDialog("Auto-approve for \(account.name)?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
+                Button("Filtered — danger cards stay manual") {
+                    store.setAutoApprove(id: account.id, enabled: true, full: false)
+                }
+                Button("Full — allow everything", role: .destructive) {
+                    store.setAutoApprove(id: account.id, enabled: true, full: true)
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("One-time tool “Allow” buttons for this account only will be clicked automatically, without waiting for you. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything ambiguous still stay manual — but detection is text-based and cannot be perfect.")
+                Text("Filtered: one-time tool “Allow” buttons for this account are clicked automatically, including publish/post/upload/schedule content. Payment/purchase, sending email or messages to people, cards whose main purpose is deleting, password/credential/security changes, “Always allow”, and anything ambiguous stay manual.\n\nFull: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payment, deleting and password cards. Only “Always allow” (permanent permission) is never clicked. Full is dangerous: only choose it for an account where that is really what you want. Detection is text-based and cannot be perfect in either mode.")
             }
             .task {
                 // Collect auto-approve clicks into the audit log while this

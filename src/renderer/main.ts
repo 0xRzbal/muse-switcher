@@ -189,7 +189,7 @@ type ModalState =
       timezone: string;
       cookieText: string;
       proxyTestMsg: string;
-      autoApprove: boolean;
+      autoApproveMode: AutoApproveMode;
     }
   | {
       kind: "quick_prompts";
@@ -704,6 +704,14 @@ function renderTopBar(): string {
 
 let draggedAccountId: string | null = null;
 
+type AutoApproveMode = "off" | "filtered" | "full";
+
+function autoApproveModeOf(acc: MuseAccountRecord): AutoApproveMode {
+  if (acc.autoApproveMode === "filtered" || acc.autoApproveMode === "full") return acc.autoApproveMode;
+  if (acc.autoApproveMode === "off") return "off";
+  return acc.autoApprove ? "filtered" : "off";
+}
+
 function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
   if (!snapshot) return "";
   const isActive = snapshot.activeAccountId === acc.id;
@@ -820,7 +828,8 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
             ? `<span class="compact-warm-pill" title="Prewarmed in background — click for instant switch">Instant switch</span>`
             : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="Pinned">${ICO.pin}</span>` : "";
-    const autoApprovePill = acc.autoApprove ? `<span class="compact-warm-pill warn" title="Auto-approve is ON for this account: one-time tool Allow buttons are clicked automatically">Auto-approve ON</span>` : "";
+    const aaMode = autoApproveModeOf(acc);
+    const autoApprovePill = aaMode !== "off" ? `<span class="compact-warm-pill warn" title="Auto-approve ${aaMode === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${aaMode === "full" ? "FULL" : "Filtered"}</span>` : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
         ? `<div class="acc-tag-row compact">${acc.tags.slice(0, 3).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}</div>`
@@ -895,7 +904,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
       <div class="acc-meta-row">
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">Not signed in</span>`}
         ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">Dedicated proxy</span>` : ""}
-        ${acc.autoApprove ? `<span class="badge warn" title="Auto-approve is ON for this account: one-time tool Allow buttons are clicked automatically">Auto-approve ON</span>` : ""}
+        ${autoApproveModeOf(acc) !== "off" ? `<span class="badge warn" title="Auto-approve ${autoApproveModeOf(acc) === "full" ? "FULL: every standard one-time Allow card is clicked automatically" : "Filtered: ordinary tool Allow buttons are clicked automatically; payment, pure deletes, passwords and sending to people stay manual"}">Auto-approve: ${autoApproveModeOf(acc) === "full" ? "FULL" : "Filtered"}</span>` : ""}
         ${botState === "working" ? `<span class="badge">Working</span>` : botState === "needs_auth" ? `<span class="badge warn">Awaiting authorization</span>` : isWarm ? `<span class="badge ok">Online</span>` : ""}
         ${isSyncing ? `<span class="badge muted">Syncing…</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
@@ -1887,11 +1896,11 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>Auto-approve tool permissions — per account, off by default</strong>
-                <small>There is no global switch. Open an account's Configure dialog and turn on “Auto-approve” for that account only; its card then shows an “Auto-approve ON” badge. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything the app cannot classify with confidence always stay manual. The setting is local to this device and is not included in cookie backups or sync.</small>
-                <small>${(snapshot.accounts || []).filter((a) => a.autoApprove).length} account(s) currently marked.</small>
+                <small>There is no global switch. Open an account's Configure dialog and choose Off, Filtered or Full for that account only; its card then shows the mode badge, and the account is watched in the background even if you never open its chat. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked, and “Always allow” is never clicked in either mode. Filtered keeps payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous manual, while publish/post/upload/schedule cards pass. Full allows every standard one-time Allow card, including payment, deletes and passwords. The setting is local to this device and is not included in cookie backups or sync.</small>
+                <small>${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) !== "off").length} account(s) currently marked (${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "filtered").length} Filtered, ${(snapshot.accounts || []).filter((a) => autoApproveModeOf(a) === "full").length} Full).</small>
                 ${
                   (snapshot.autoApproveLog || []).length > 0
-                    ? `<small>Recent auto-approvals: ${(snapshot.autoApproveLog || []).slice(-10).reverse().map((e) => `${esc(new Date(e.atMs).toLocaleString())} · ${esc(e.alias)} · “${esc(e.label)}”`).join(" &nbsp;|&nbsp; ")}</small>`
+                    ? `<small>Recent auto-approvals: ${(snapshot.autoApproveLog || []).slice(-10).reverse().map((e) => `${esc(new Date(e.atMs).toLocaleString())} · ${esc(e.alias)} · “${esc(e.label)}”${e.mode ? ` (${esc(e.mode)})` : ""}`).join(" &nbsp;|&nbsp; ")}</small>`
                     : `<small>No auto-approvals logged yet.</small>`
                 }
               </div>
@@ -2406,13 +2415,31 @@ function renderModal(): string {
             </div>
             <div class="field">
               <label>Auto-approve tool permissions for this account only</label>
-              <div class="toggle-row">
-                <div>
-                  <strong>Automatically click one-time “Allow” on tool-approval cards</strong>
-                  <small>Off by default. Warning: while ON, ordinary tool approvals for this account no longer wait for you. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything ambiguous are never auto-clicked and stay manual — but detection is text-based, so only enable this on accounts where that trade-off is acceptable. Local to this device; not in backups or sync. Importing cookies or clearing the session turns it back off.</small>
-                </div>
-                <input type="checkbox" class="switch" id="m-acc-auto-approve" ${modal.autoApprove ? "checked" : ""} />
+              <div>
+                <strong>Automatically click one-time “Allow” on tool-approval cards</strong>
+                <small>Off by default. The account is watched in the background even if you never open its chat. “Always allow” (permanent permission) is never clicked in either mode. Local to this device; not in backups or sync. Importing cookies or clearing the session turns it back off.</small>
               </div>
+              <label class="toggle-row" style="cursor:pointer">
+                <div>
+                  <strong>Off</strong>
+                  <small>Every approval waits for you. (Default.)</small>
+                </div>
+                <input type="radio" name="m-acc-auto-approve-mode" value="off" ${modal.autoApproveMode === "off" ? "checked" : ""} />
+              </label>
+              <label class="toggle-row" style="cursor:pointer">
+                <div>
+                  <strong>Filtered</strong>
+                  <small>Ordinary tool approvals are clicked automatically, including publish/post/upload/schedule-content cards. Payment/purchase, sending email or messages to people, pure deletes, password/credential/security changes and anything ambiguous stay manual. Detection is text-based and cannot be perfect.</small>
+                </div>
+                <input type="radio" name="m-acc-auto-approve-mode" value="filtered" ${modal.autoApproveMode === "filtered" ? "checked" : ""} />
+              </label>
+              <label class="toggle-row" style="cursor:pointer">
+                <div>
+                  <strong>Full — allow everything</strong>
+                  <small>Warning: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payments, deleting data and password/credential use. Nothing waits for you except “Always allow”, which is still never clicked. Only choose this for an account where you fully accept that.</small>
+                </div>
+                <input type="radio" name="m-acc-auto-approve-mode" value="full" ${modal.autoApproveMode === "full" ? "checked" : ""} />
+              </label>
             </div>
             <div class="field">
               <label>Import cookies (optional, supports JSON array / Netscape cookies.txt / HTTP Cookie header)</label>
@@ -3092,7 +3119,7 @@ function openAddAccountModal(): Promise<void> {
     timezone: "",
     cookieText: "",
     proxyTestMsg: "",
-    autoApprove: false,
+    autoApproveMode: "off",
   });
 }
 
@@ -3487,7 +3514,7 @@ function bindEvents(): void {
         timezone: acc.timezone || "",
         cookieText: "",
         proxyTestMsg: "",
-        autoApprove: Boolean(acc.autoApprove),
+        autoApproveMode: autoApproveModeOf(acc),
       });
     };
   });
@@ -4279,7 +4306,7 @@ function bindEvents(): void {
       m.proxyUrl = proxy;
       m.timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       m.cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
-      m.autoApprove = (document.getElementById("m-acc-auto-approve") as HTMLInputElement)?.checked || false;
+      m.autoApproveMode = (document.querySelector('input[name="m-acc-auto-approve-mode"]:checked') as HTMLInputElement | null)?.value as AutoApproveMode || "off";
       m.proxyTestMsg = "Testing speed…";
       render();
       void runAction(async () => {
@@ -4302,9 +4329,13 @@ function bindEvents(): void {
       const proxyUrl = (document.getElementById("m-acc-proxy") as HTMLInputElement)?.value || "";
       const timezone = (document.getElementById("m-acc-tz") as HTMLInputElement)?.value || "";
       const cookieText = (document.getElementById("m-acc-cookie") as HTMLTextAreaElement)?.value || "";
-      const autoApprove = (document.getElementById("m-acc-auto-approve") as HTMLInputElement)?.checked || false;
-      if (autoApprove && !m.autoApprove) {
-        const ok = confirm("Turn ON auto-approve for this account?\n\nOne-time tool “Allow” buttons will be clicked automatically without waiting for you. Payment, sending messages/email, deleting, passwords/security and anything ambiguous still stay manual, but detection is text-based and cannot be perfect. Only continue if that trade-off is acceptable for this account.");
+      const autoApproveMode = ((document.querySelector('input[name="m-acc-auto-approve-mode"]:checked') as HTMLInputElement | null)?.value || "off") as AutoApproveMode;
+      const autoApprove = autoApproveMode !== "off";
+      if (autoApproveMode === "full" && m.autoApproveMode !== "full") {
+        const ok = confirm("Turn on FULL auto-approve for this account?\n\nEVERY standard one-time “Allow”/“Approve” card will be clicked automatically, whatever the task — including payments, deleting data and password/credential use. Only “Always allow” is still never clicked.\n\nContinue only if you fully accept that for this account.");
+        if (!ok) return;
+      } else if (autoApproveMode === "filtered" && m.autoApproveMode === "off") {
+        const ok = confirm("Turn on Filtered auto-approve for this account?\n\nOne-time tool “Allow” buttons will be clicked automatically without waiting for you, including publish/post/upload cards. Payment, sending messages/email to people, pure deletes, passwords/security and anything ambiguous still stay manual, but detection is text-based and cannot be perfect. Only continue if that trade-off is acceptable for this account.");
         if (!ok) return;
       }
       void runAction(async () => {
@@ -4319,9 +4350,10 @@ function bindEvents(): void {
             timezone: timezone || null,
             cookieText: cookieText || undefined,
             autoApprove,
+            autoApproveMode,
           });
         } else {
-          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText, autoApprove });
+          await api.createAccount({ alias, note, tags, proxyUrl, timezone, cookieText, autoApprove, autoApproveMode });
         }
         await openModal(null);
       });

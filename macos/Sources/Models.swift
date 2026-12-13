@@ -43,12 +43,23 @@ struct MuseAccountRecord: Codable, Equatable {
   /// account the user explicitly marked auto-clicks one-time tool
   /// approvals. Local to this device — stripped from every backup/sync
   /// payload and never present in the plain cookie backup.
+  /// `autoApprove` is the boolean mirror of `autoApproveMode`
+  /// ("off" | "filtered" | "full"); accounts marked ON before modes
+  /// existed decode as "filtered".
   var autoApprove: Bool = false
+  var autoApproveMode: String = "off"
+
+  var autoApproveOn: Bool { autoApproveMode != "off" }
+
+  mutating func setAutoApproveMode(_ mode: String) {
+    autoApproveMode = (mode == "filtered" || mode == "full") ? mode : "off"
+    autoApprove = autoApproveMode != "off"
+  }
 
   enum CodingKeys: String, CodingKey {
     case id, alias, email, displayName, note, createdAtMs, autoAlias, proxyUrl, timezone
     case avatarUrl, quotaText, quotaPercent, quotaDetail, authState, cookieExpiresAtMs
-    case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked, autoApprove
+    case cookieSessionOnly, lastSyncedAtMs, pinned, tags, emailLocked, autoApprove, autoApproveMode
   }
 
   init(
@@ -56,7 +67,7 @@ struct MuseAccountRecord: Codable, Equatable {
     createdAtMs: Int64, autoAlias: Bool, proxyUrl: String?, timezone: String?,
     avatarUrl: String?, quotaText: String?, quotaPercent: Int?, quotaDetail: QuotaDetail?,
     authState: String, cookieExpiresAtMs: Int64?, cookieSessionOnly: Bool, lastSyncedAtMs: Int64?,
-    pinned: Bool = false, tags: [String] = [], emailLocked: Bool = false, autoApprove: Bool = false
+    pinned: Bool = false, tags: [String] = [], emailLocked: Bool = false, autoApprove: Bool = false, autoApproveMode: String? = nil
   ) {
     self.id = id; self.alias = alias; self.email = email; self.displayName = displayName
     self.note = note; self.createdAtMs = createdAtMs; self.autoAlias = autoAlias
@@ -64,7 +75,10 @@ struct MuseAccountRecord: Codable, Equatable {
     self.quotaText = quotaText; self.quotaPercent = quotaPercent; self.quotaDetail = quotaDetail
     self.authState = authState; self.cookieExpiresAtMs = cookieExpiresAtMs
     self.cookieSessionOnly = cookieSessionOnly; self.lastSyncedAtMs = lastSyncedAtMs
-    self.pinned = pinned; self.tags = tags; self.emailLocked = emailLocked; self.autoApprove = autoApprove
+    self.pinned = pinned; self.tags = tags; self.emailLocked = emailLocked
+    let mode = autoApproveMode ?? (autoApprove ? "filtered" : "off")
+    self.autoApproveMode = (mode == "filtered" || mode == "full") ? mode : "off"
+    self.autoApprove = self.autoApproveMode != "off"
   }
 
   init(from decoder: Decoder) throws {
@@ -89,7 +103,11 @@ struct MuseAccountRecord: Codable, Equatable {
     pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
     tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
     emailLocked = try c.decodeIfPresent(Bool.self, forKey: .emailLocked) ?? false
-    autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
+    let legacyOn = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
+    let storedMode = try c.decodeIfPresent(String.self, forKey: .autoApproveMode)
+    autoApproveMode = (storedMode == "filtered" || storedMode == "full") ? storedMode!
+      : (storedMode == "off" ? "off" : (legacyOn ? "filtered" : "off"))
+    autoApprove = autoApproveMode != "off"
   }
 }
 
@@ -117,6 +135,9 @@ struct AutoApproveLogEntry: Codable, Equatable {
   var alias: String
   var atMs: Int64
   var label: String
+  /// "filtered" | "full" — which mode clicked. Optional so log entries
+  /// written before modes existed still decode.
+  var mode: String?
 }
 
 struct DownloadItemRecord: Codable, Equatable {
@@ -789,7 +810,7 @@ func defaultBuiltinPlugins(_ ts: Int64 = nowMs()) -> [PluginRecord] {
       id: "builtin-auto-approve",
       name: "Auto-approve Tool Permissions",
       version: "1.0.0",
-      description: "Per-account opt-in (off by default): mark an account in its settings and only that account auto-clicks one-time tool “Allow” buttons. Payment, sending mail/messages, deleting, passwords and anything ambiguous always stay manual. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.",
+      description: "Per-account opt-in (off by default): choose Filtered or Full in an account's settings and only that account auto-clicks one-time tool “Allow” buttons. Filtered keeps payment, sending mail/messages to people, pure deletes, passwords and anything ambiguous manual; Full allows every standard one-time Allow card. “Always allow” is never clicked in either mode. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.",
       author: "Muse Switcher",
       builtin: true,
       enabled: false,

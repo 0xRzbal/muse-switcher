@@ -57,9 +57,43 @@ pub struct MuseAccountRecord {
   pub email_locked: bool,
   /// Per-account auto-approve opt-in (v1.7.6), default OFF. Local to
   /// this device: stripped from backup/sync payloads, never in the
-  /// plain cookie backup.
+  /// plain cookie backup. `auto_approve` is the boolean mirror of
+  /// `auto_approve_mode` ("off" | "filtered" | "full"); accounts
+  /// marked ON before modes existed load as "filtered".
   #[serde(default)]
   pub auto_approve: bool,
+  #[serde(default)]
+  pub auto_approve_mode: String,
+}
+
+impl MuseAccountRecord {
+  pub fn auto_approve_mode_effective(&self) -> &'static str {
+    match self.auto_approve_mode.as_str() {
+      "filtered" => "filtered",
+      "full" => "full",
+      "off" => "off",
+      _ => {
+        if self.auto_approve {
+          "filtered"
+        } else {
+          "off"
+        }
+      }
+    }
+  }
+
+  pub fn auto_approve_on(&self) -> bool {
+    self.auto_approve_mode_effective() != "off"
+  }
+
+  pub fn set_auto_approve_mode(&mut self, mode: &str) {
+    self.auto_approve_mode = match mode {
+      "filtered" => "filtered".into(),
+      "full" => "full".into(),
+      _ => "off".into(),
+    };
+    self.auto_approve = self.auto_approve_mode != "off";
+  }
 }
 
 fn default_unknown() -> String {
@@ -579,6 +613,9 @@ pub struct AutoApproveLogEntry {
   pub alias: String,
   pub at_ms: i64,
   pub label: String,
+  /// "filtered" | "full" — which mode clicked. Absent in old entries.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -828,7 +865,7 @@ pub fn default_builtin_plugins(ts: i64) -> Vec<PluginRecord> {
       id: "builtin-auto-approve".into(),
       name: "Muse 自动授权确认守护".into(),
       version: "1.0.0".into(),
-      description: "Per-account opt-in (off by default): mark an account in its settings and only that account auto-clicks one-time tool Allow buttons. Payment, sending mail/messages, deleting, passwords and anything ambiguous always stay manual. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.".into(),
+      description: "Per-account opt-in (off by default): choose Filtered or Full in an account's settings and only that account auto-clicks one-time tool Allow buttons. Filtered keeps payment, sending mail/messages to people, pure deletes, passwords and anything ambiguous manual; Full allows every standard one-time Allow card. Always allow is never clicked in either mode. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.".into(),
       author: "Muse Switcher".into(),
       builtin: true,
       enabled: false,
@@ -1068,6 +1105,12 @@ pub fn load_store(path: &Path) -> MuseStoreFile {
   // switch enables nothing. Plugin config still applies to marked
   // accounts.
   parsed.settings.auto_approve = false;
+  // Normalise per-account modes (legacy ON -> Filtered) and keep the
+  // boolean mirror in sync.
+  for acc in &mut parsed.accounts {
+    let mode = acc.auto_approve_mode_effective().to_string();
+    acc.set_auto_approve_mode(&mode);
+  }
   if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
     pl.enabled = false;
   }

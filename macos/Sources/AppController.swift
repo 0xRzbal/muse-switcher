@@ -489,6 +489,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var groupContextSynced: [String: String] = [:]
 
   private var probeTimer: Timer?
+  private var probeTickCount: Int = 0
   private var silentSyncTimer: Timer?
   private var updateCheckTimer: Timer?
   private var downloadProgressTimer: Timer?
@@ -552,6 +553,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       try? await Task.sleep(nanoseconds: 4_000_000_000)
       guard !self.isQuitting else { return }
       await self.prewarmEligibleColdAccounts()
+      await self.ensureAutoApproveViews(forceRotate: false)
       try? await Task.sleep(nanoseconds: 5_000_000_000)
       guard !self.isQuitting else { return }
       await self.syncMissingColdAccounts()
@@ -1178,16 +1180,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     entry.webView.evaluateJavaScript(js, completionHandler: nil)
   }
 
+  func isAutoApproveOn(_ accountId: String) -> Bool {
+    store.accounts.first(where: { $0.id == accountId })?.autoApproveOn ?? false
+  }
+
   func evictBrokenWarmView(_ accountId: String, view: WarmMuseView) {
     guard warmPool[accountId] === view else { return }
     removeWarmEntry(accountId)
     emitSnapshot()
+    // An auto-approve account must not stay unwatched because its
+    // background view crashed: bring it back (rotation bounds apply).
+    if isAutoApproveOn(accountId) && !isQuitting {
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        await self?.ensureAutoApproveViews(forceRotate: false)
+      }
+    }
   }
 
   func scheduleBackgroundHibernate(for entry: WarmMuseView, delaySeconds: Double) {
     entry.suspendTask?.cancel()
     entry.suspendTask = nil
-    guard store.settings.pauseBackgroundConnections else {
+    // Auto-approve accounts are never hibernated: their page must keep
+    // receiving approval cards while the user looks elsewhere.
+    guard store.settings.pauseBackgroundConnections, !isAutoApproveOn(entry.accountId) else {
       setBackgroundSuspended(entry, false)
       return
     }
@@ -1198,6 +1214,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard let self, let entry, !Task.isCancelled, !self.isQuitting else { return }
       entry.suspendTask = nil
       guard self.store.settings.pauseBackgroundConnections,
+            !self.isAutoApproveOn(accId),
             self.warmPool[accId] === entry,
             !entry.isForeground,
             !self.busyMembers.contains("muse:\(accId)"),
@@ -1243,6 +1260,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         entry.webView.frame = visibleFrame
       }
       let becameForeground = shouldShow && !entry.isForeground
+      let becameBackground = !shouldShow && entry.isForeground
+      if becameForeground || becameBackground {
+        // The watcher may open the Approvals panel only in a view the
+        // user is not looking at; keep that flag exact on transitions.
+        entry.webView.evaluateJavaScript(
+          "window.__museAutoApproveBackground = \(shouldShow ? "false" : "true");",
+          completionHandler: nil)
+      }
       if shouldShow {
         if entry.webView.isHidden {
           entry.webView.isHidden = false
@@ -1267,14 +1292,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         entry.isForeground = false
         let isGroupWorking = busyMembers.contains("muse:\(accId)")
         let isRelayActive = (relayActiveUntilMs[accId] ?? 0) > nowMs()
+        let isAutoApprove = isAutoApproveOn(accId)
         // Keep isHidden = false ONLY during initial off-screen paint OR while actively executing a group-chat/relay turn
         // behind uiWebView (so macOS WebKit does not throttle JS timers / React DOM / getBoundingClientRect()!).
-        // Once idle & painted, hide it to drop background GPU/CPU usage to ~0% (instant reveal on switch!).
-        let shouldHide = entry.hasPaintedOnce && !isGroupWorking && !isRelayActive
+        // Auto-approve accounts stay unhidden behind uiWebView for the
+        // same reason: a hidden view's timers/DOM can be throttled and
+        // the approval card would never surface. Once idle & painted
+        // (and not auto-approve), hide it to drop background GPU/CPU
+        // usage to ~0% (instant reveal on switch!).
+        let shouldHide = entry.hasPaintedOnce && !isGroupWorking && !isRelayActive && !isAutoApprove
         if entry.webView.isHidden != shouldHide {
           entry.webView.isHidden = shouldHide
         }
-        if isGroupWorking || isRelayActive {
+        if isGroupWorking || isRelayActive || isAutoApprove {
           setBackgroundSuspended(entry, false)
         } else if entry.ready && !entry.bgSuspended && entry.suspendTask == nil && store.settings.pauseBackgroundConnections {
           scheduleBackgroundHibernate(for: entry, delaySeconds: 2.0)
@@ -1380,10 +1410,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     while true {
       let groupIds = warmPool.keys.filter { normalizedProxyKey(forAccountId: $0) == tp }
       if groupIds.count + extraSlot <= limit { break }
+      // Auto-approve accounts are evicted last: they must stay watched.
+      // They can still be rotated out when every peer is auto-approve
+      // (same-network limit), which the 45s rotation then cycles.
       let evictable = groupIds
         .filter { $0 != target.id && $0 != activeAccountId && !busyMembers.contains("muse:\($0)") }
         .compactMap { warmPool[$0] }
-        .min(by: { $0.lastUsedMs < $1.lastUsedMs })
+        .min(by: { (isAutoApproveOn($0.accountId) ? 1 : 0, $0.lastUsedMs) < (isAutoApproveOn($1.accountId) ? 1 : 0, $1.lastUsedMs) })
       guard let victim = evictable else { break }
       removeWarmEntry(victim.accountId)
     }
@@ -1406,7 +1439,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     if warmPool.count >= MAX_WARM_VIEWS {
       if let oldest = warmPool.values
         .filter({ $0.accountId != accountId && $0.accountId != activeAccountId && !busyMembers.contains("muse:\($0.accountId)") })
-        .min(by: { $0.lastUsedMs < $1.lastUsedMs }) {
+        .min(by: { (isAutoApproveOn($0.accountId) ? 1 : 0, $0.lastUsedMs) < (isAutoApproveOn($1.accountId) ? 1 : 0, $1.lastUsedMs) }) {
         removeWarmEntry(oldest.accountId)
       }
     }
@@ -1457,9 +1490,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     prewarmInflight = true
     defer { prewarmInflight = false }
 
-    let candidates = store.accounts.filter { acc in
-      acc.authState != "logged_out" && warmPool[acc.id] == nil
-    }
+    // Auto-approve accounts prewarm first: they must be watched even
+    // if the user never opens their chat.
+    let candidates = store.accounts.enumerated()
+      .filter { $0.element.authState != "logged_out" && warmPool[$0.element.id] == nil }
+      .sorted(by: { ($0.element.autoApproveOn ? 0 : 1, $0.offset) < ($1.element.autoApproveOn ? 0 : 1, $1.offset) })
+      .map { $0.element }
     for acc in candidates {
       if isQuitting || warmPool.count >= MAX_WARM_VIEWS { break }
       if warmPool[acc.id] != nil { continue }
@@ -1470,12 +1506,43 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  /// Keeps every auto-approve (Filtered/Full) account watched without
+  /// the user opening its chat: cold ON accounts get a hidden warm
+  /// view (behind the UI, never foreground, never navigating the
+  /// user's page). Bounds are the existing ones — at most
+  /// MAX_WARM_VIEWS (8) warm views total and the user's same-network
+  /// prewarm limit — so when more ON accounts exist than fit, they
+  /// rotate: each 45s tick (forceRotate) brings the next cold ON
+  /// account in, evicting the least-recently-used peer. Within the
+  /// bounds every ON account is watched continuously.
+  func ensureAutoApproveViews(forceRotate: Bool) async {
+    guard !isQuitting else { return }
+    let onAccounts = store.accounts.filter { $0.autoApproveOn && $0.authState != "logged_out" }
+    guard !onAccounts.isEmpty else { return }
+    for acc in onAccounts where warmPool[acc.id] == nil {
+      if isQuitting { return }
+      let warmOnBefore = Set(onAccounts.map(\.id).filter { warmPool[$0] != nil })
+      _ = try? await ensureAccountView(acc.id, foreground: false)
+      // If fitting this account rotated another ON account out, stop:
+      // the rest are over the bound and take their turn on rotation
+      // ticks instead of thrashing every view in one pass.
+      let evictedOn = warmOnBefore.contains { warmPool[$0] == nil }
+      if evictedOn { break }
+      try? await Task.sleep(nanoseconds: 600_000_000)
+    }
+    if forceRotate, let next = onAccounts.first(where: { warmPool[$0.id] == nil }) {
+      _ = try? await ensureAccountView(next.id, foreground: false)
+    }
+    layoutWebViews()
+  }
+
   func syncPluginsToView(_ entry: WarmMuseView) async {
     let autoPl = store.plugins.first(where: { $0.id == "builtin-auto-approve" })
     // Per-account opt-in only (v1.7.6): the flag follows THIS account.
     // The retired global switch and the plugin toggle enable nothing;
     // the plugin only carries cooldown / extra danger-word config.
-    let autoEnabled = store.accounts.first(where: { $0.id == entry.accountId })?.autoApprove ?? false
+    let autoMode = store.accounts.first(where: { $0.id == entry.accountId })?.autoApproveMode ?? "off"
+    let autoEnabled = autoMode != "off"
     let cooldownMs = autoPl?.config["cooldownMs"]?.intValue ?? 4000
     let extraDanger = autoPl?.config["extraDangerKeywords"]?.stringValue ?? ""
 
@@ -1496,6 +1563,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     let js = """
     (() => {
       window.__museAutoApprove = \(autoEnabled ? "true" : "false");
+      window.__museAutoApproveMode = \(MuseScripts.jsonString(autoMode));
+      window.__museAutoApproveBackground = \(entry.isForeground ? "false" : "true");
       window.__museAutoApproveCooldownMs = \(cooldownMs);
       window.__museAutoApproveExtraDanger = \(MuseScripts.jsonString(extraDanger));
       window.__museSlashEnabled = \(slashEnabled ? "true" : "false");
@@ -1907,7 +1976,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   /// Entries carry time + button label only; the account is added here.
   private func drainAutoApproveLog(_ accountId: String) async {
     guard let entry = warmPool[accountId], entry.ready else { return }
-    guard store.accounts.first(where: { $0.id == accountId })?.autoApprove == true else { return }
+    guard isAutoApproveOn(accountId) else { return }
     let js = "JSON.stringify((typeof window.__museAutoApproveDrainLog === 'function') ? window.__museAutoApproveDrainLog() : [])"
     guard let raw = (try? await entry.webView.evaluateJavaScript(js)) as? String,
           let data = raw.data(using: .utf8),
@@ -1917,8 +1986,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     for item in items {
       let at = (item["at"] as? NSNumber)?.int64Value ?? nowMs()
       let label = String(((item["label"] as? String) ?? "Allow").prefix(32))
+      let mode = (item["mode"] as? String).flatMap { ($0 == "filtered" || $0 == "full") ? $0 : nil }
       store.autoApproveLog.append(AutoApproveLogEntry(
-        id: UUID().uuidString.lowercased(), accountId: accountId, alias: alias, atMs: at, label: label))
+        id: UUID().uuidString.lowercased(), accountId: accountId, alias: alias, atMs: at, label: label, mode: mode))
     }
     if store.autoApproveLog.count > 100 {
       store.autoApproveLog.removeFirst(store.autoApproveLog.count - 100)
@@ -1946,8 +2016,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         for (bgId, entry) in self.warmPool where bgId != self.activeAccountId && entry.ready {
           await self.probeBackgroundBotStatus(bgId)
         }
+        // Drive the auto-approve scan natively every tick as well as
+        // from the page interval, so a throttled background timer can
+        // never leave a pending card unclicked. Background views may
+        // open the Approvals panel; the visible page never does.
+        for (accId, entry) in self.warmPool where entry.ready && self.isAutoApproveOn(accId) {
+          let js = "window.__museAutoApproveBackground = \(entry.isForeground ? "false" : "true"); window.__museScanAutoApprove && window.__museScanAutoApprove();"
+          _ = try? await entry.webView.evaluateJavaScript(js)
+        }
         for id in Array(self.warmPool.keys) {
           await self.drainAutoApproveLog(id)
+        }
+        // Rotate over-bound auto-approve accounts in every ~45s.
+        self.probeTickCount += 1
+        if self.probeTickCount % 9 == 0 {
+          await self.ensureAutoApproveViews(forceRotate: true)
         }
       }
     }
@@ -2199,6 +2282,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let tags = normalizeTags(p["tags"])
       let pinned = (p["pinned"] as? Bool) ?? false
       let autoApprove = (p["autoApprove"] as? Bool) ?? false
+      let autoApproveMode = (p["autoApproveMode"] as? String) ?? (autoApprove ? "filtered" : "off")
       let rec = MuseAccountRecord(
         id: id, alias: alias, email: emailHint, displayName: nil,
         note: String(((p["note"] as? String) ?? "").prefix(120)),
@@ -2206,7 +2290,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         timezone: tz.isEmpty ? nil : tz, avatarUrl: nil, quotaText: nil, quotaPercent: nil, quotaDetail: nil,
         authState: cookies.isEmpty ? "unknown" : "authenticated",
         cookieExpiresAtMs: exp.expiresAtMs, cookieSessionOnly: exp.sessionOnly, lastSyncedAtMs: nil,
-        pinned: pinned, tags: tags, autoApprove: autoApprove
+        pinned: pinned, tags: tags, autoApprove: autoApprove, autoApproveMode: autoApproveMode
       )
       store.accounts.append(rec)
       activeAccountId = id
@@ -2251,7 +2335,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       }
       if p.keys.contains("tags") { store.accounts[idx].tags = normalizeTags(p["tags"]) }
       if let pin = p["pinned"] as? Bool { store.accounts[idx].pinned = pin }
-      if let aa = p["autoApprove"] as? Bool { store.accounts[idx].autoApprove = aa }
+      if let mode = p["autoApproveMode"] as? String {
+        store.accounts[idx].setAutoApproveMode(mode)
+      } else if let aa = p["autoApprove"] as? Bool {
+        if !aa { store.accounts[idx].setAutoApproveMode("off") }
+        else if !store.accounts[idx].autoApproveOn { store.accounts[idx].setAutoApproveMode("filtered") }
+      }
       if p.keys.contains("proxyUrl") {
         let np = try normalizeAccountProxy(p["proxyUrl"] as? String)
         if store.accounts[idx].proxyUrl != np { store.accounts[idx].proxyUrl = np; needsRecreate = true }
@@ -2281,7 +2370,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         store.accounts[idx].cookieExpiresAtMs = exp.expiresAtMs
         store.accounts[idx].cookieSessionOnly = exp.sessionOnly
         store.accounts[idx].authState = "authenticated"
-        store.accounts[idx].autoApprove = false
+        store.accounts[idx].setAutoApproveMode("off")
         accountErrors.removeValue(forKey: id)
         notice = "Cleared the old session and imported \(parsed.count) cookies for \"\(store.accounts[idx].alias)\""
         needsRecreate = true
@@ -2296,9 +2385,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         old.webView.removeFromSuperview()
         if activeAccountId == id {
           _ = try await ensureAccountView(id, foreground: true)
+        } else if store.accounts[idx].autoApproveOn {
+          _ = try? await ensureAccountView(id, foreground: false)
         }
       }
+      // Turning auto-approve on starts watching immediately, even if
+      // this account's chat has never been opened.
+      if isAutoApproveOn(id) && warmPool[id] == nil {
+        await ensureAutoApproveViews(forceRotate: false)
+      }
       if let entry = warmPool[id] { await syncPluginsToView(entry) }
+      layoutWebViews()
       return try toJsonObj(persistAndEmit())
 
     case "deleteAccount":
@@ -2333,7 +2430,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let ds = warmPool[id]?.dataStore ?? WKWebsiteDataStore(forIdentifier: uuid)
       await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
       store.accounts[idx].authState = "logged_out"
-      store.accounts[idx].autoApprove = false
+      store.accounts[idx].setAutoApproveMode("off")
       store.accounts[idx].email = nil
       store.accounts[idx].emailLocked = false
       store.accounts[idx].displayName = nil
@@ -2344,6 +2441,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       store.accounts[idx].cookieExpiresAtMs = nil
       store.accounts[idx].cookieSessionOnly = false
       accountErrors.removeValue(forKey: id)
+      if let entry = warmPool[id] { await syncPluginsToView(entry) }
       warmPool[id]?.webView.load(URLRequest(url: URL(string: "https://muse.ai/")!))
       if let mv = mobileMirrorPool.removeValue(forKey: id) { mv.webView.stopLoading(); mv.webView.removeFromSuperview() }
       notice = "Cleared session data for \"\(store.accounts[idx].alias)\". Please sign in again"
@@ -3653,7 +3751,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     // Auto-approve is a local per-device opt-in: never carried by a
     // backup/sync payload (and the plain cookie backup has no such field).
     let strippedAccounts = store.accounts.map { acc -> MuseAccountRecord in
-      var copy = acc; copy.autoApprove = false; return copy
+      var copy = acc; copy.setAutoApproveMode("off"); return copy
     }
     return BackupPayload(
       version: 1, exportedAtMs: nowMs(), accounts: strippedAccounts, accountCookies: ckMap,
@@ -3672,7 +3770,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         s.updatedAccounts += 1
       } else {
         var incoming = acc
-        incoming.autoApprove = false
+        incoming.setAutoApproveMode("off")
         store.accounts.append(incoming)
         s.addedAccounts += 1
       }

@@ -268,6 +268,16 @@ impl AppManager {
       let Some(wv) = app.get_webview(&entry.webview_label) else {
         continue;
       };
+      let was_fg = entry.is_foreground;
+      if was_fg != should_show {
+        // The watcher may open the Approvals panel only in a view the
+        // user is not looking at; keep that flag exact on transitions.
+        let _ = wv.eval(if should_show {
+          "window.__museAutoApproveBackground = false;"
+        } else {
+          "window.__museAutoApproveBackground = true;"
+        });
+      }
       if should_show {
         let became_fg = !entry.is_foreground;
         let _ = wv.set_bounds(tauri::Rect {
@@ -284,7 +294,19 @@ impl AppManager {
         entry.is_foreground = false;
         let _ = wv.hide();
         let is_group_working = st.busy_members.contains(&format!("muse:{acc_id}"));
-        if !is_group_working && st.store.settings.pause_background_connections {
+        // Auto-approve accounts are never hibernated: their page must
+        // keep receiving approval cards while hidden (the native 5s
+        // scan drives the watcher even if page timers are throttled).
+        let is_auto_approve = st
+          .store
+          .accounts
+          .iter()
+          .find(|a| &a.id == acc_id)
+          .map(|a| a.auto_approve_on())
+          .unwrap_or(false);
+        if is_auto_approve {
+          let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+        } else if !is_group_working && st.store.settings.pause_background_connections {
           let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(true);");
         }
       }
@@ -410,6 +432,10 @@ impl AppManager {
       if same_group.len() + extra <= limit {
         break;
       }
+      // Auto-approve accounts are evicted last: they must stay
+      // watched. They can still be rotated out when every peer is
+      // auto-approve (same-network limit), which the 45s rotation
+      // then cycles.
       let victim = same_group
         .into_iter()
         .filter(|id| {
@@ -417,7 +443,19 @@ impl AppManager {
             && st.active_account_id.as_deref() != Some(id.as_str())
             && !st.busy_members.contains(&format!("muse:{id}"))
         })
-        .min_by_key(|id| st.warm_pool.get(id).map(|e| e.last_used_ms).unwrap_or(0));
+        .min_by_key(|id| {
+          let on = st
+            .store
+            .accounts
+            .iter()
+            .find(|a| &a.id == id)
+            .map(|a| a.auto_approve_on())
+            .unwrap_or(false);
+          (
+            if on { 1 } else { 0 },
+            st.warm_pool.get(id).map(|e| e.last_used_ms).unwrap_or(0),
+          )
+        });
       let Some(vid) = victim else { break };
       if let Some(removed) = st.warm_pool.remove(&vid) {
         if let Some(wv) = app.get_webview(&removed.webview_label) {
@@ -460,7 +498,16 @@ impl AppManager {
               && st.active_account_id.as_deref() != Some(k.as_str())
               && !st.busy_members.contains(&format!("muse:{k}"))
           })
-          .min_by_key(|(_, e)| e.last_used_ms)
+          .min_by_key(|(k, e)| {
+            let on = st
+              .store
+              .accounts
+              .iter()
+              .find(|a| a.id.as_str() == k.as_str())
+              .map(|a| a.auto_approve_on())
+              .unwrap_or(false);
+            (if on { 1 } else { 0 }, e.last_used_ms)
+          })
           .map(|(k, _)| k.clone());
         let Some(vid) = victim else { break };
         if let Some(rem) = st.warm_pool.remove(&vid) {
@@ -696,13 +743,15 @@ impl AppManager {
       };
       let auto_pl = st.store.plugins.iter().find(|p| p.id == "builtin-auto-approve");
       // Per-account opt-in only (v1.7.6): the flag follows THIS account.
-      let auto_enabled = st
+      let auto_mode = st
         .store
         .accounts
         .iter()
         .find(|a| a.id == account_id)
-        .map(|a| a.auto_approve)
-        .unwrap_or(false);
+        .map(|a| a.auto_approve_mode_effective())
+        .unwrap_or("off");
+      let auto_enabled = auto_mode != "off";
+      let is_foreground = entry.is_foreground;
       let cooldown_ms = auto_pl
         .and_then(|p| p.config.get("cooldownMs"))
         .and_then(|v| v.as_i64())
@@ -748,8 +797,10 @@ impl AppManager {
         .collect::<Vec<_>>()
         .join("\n");
       let js = format!(
-        "(() => {{ window.__museAutoApprove = {}; window.__museAutoApproveCooldownMs = {}; window.__museAutoApproveExtraDanger = {}; window.__museSlashEnabled = {}; window.__museSlashItems = {}; let st = document.getElementById('__muse_plugin_css__'); if (!st) {{ st = document.createElement('style'); st.id = '__muse_plugin_css__'; (document.head || document.documentElement).appendChild(st); }} st.textContent = {}; }})();",
+        "(() => {{ window.__museAutoApprove = {}; window.__museAutoApproveMode = {}; window.__museAutoApproveBackground = {}; window.__museAutoApproveCooldownMs = {}; window.__museAutoApproveExtraDanger = {}; window.__museSlashEnabled = {}; window.__museSlashItems = {}; let st = document.getElementById('__muse_plugin_css__'); if (!st) {{ st = document.createElement('style'); st.id = '__muse_plugin_css__'; (document.head || document.documentElement).appendChild(st); }} st.textContent = {}; }})();",
         if auto_enabled { "true" } else { "false" },
+        serde_json::to_string(auto_mode).unwrap_or_else(|_| "\"off\"".into()),
+        if is_foreground { "false" } else { "true" },
         cooldown_ms,
         serde_json::to_string(extra_danger).unwrap_or_else(|_| "\"\"".into()),
         if slash_enabled { "true" } else { "false" },
@@ -897,7 +948,7 @@ impl AppManager {
         .accounts
         .iter()
         .find(|a| a.id == account_id)
-        .map(|a| a.auto_approve)
+        .map(|a| a.auto_approve_on())
         .unwrap_or(false);
       if !marked {
         return;
@@ -940,12 +991,18 @@ impl AppManager {
           .chars()
           .take(32)
           .collect();
+        let mode = item
+          .get("mode")
+          .and_then(|v| v.as_str())
+          .filter(|m| *m == "filtered" || *m == "full")
+          .map(String::from);
         st.store.auto_approve_log.push(AutoApproveLogEntry {
           id: uuid::Uuid::new_v4().to_string(),
           account_id: account_id.to_string(),
           alias: alias.clone(),
           at_ms: at,
           label: lbl,
+          mode,
         });
       }
       let len = st.store.auto_approve_log.len();
@@ -985,6 +1042,74 @@ impl AppManager {
     }
   }
 
+  /// Keeps every auto-approve (Filtered/Full) account watched without
+  /// the user opening its chat: cold ON accounts get a hidden warm
+  /// view (never foreground, never navigating the user's page).
+  /// Bounds are the existing ones — at most MAX_WARM_VIEWS (8) warm
+  /// views total and the user's same-network prewarm limit — so when
+  /// more ON accounts exist than fit, they rotate: each 45s tick
+  /// (force_rotate) brings the next cold ON account in, evicting the
+  /// least-recently-used peer. Within the bounds every ON account is
+  /// watched continuously.
+  pub async fn ensure_auto_approve_views(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    force_rotate: bool,
+  ) {
+    let on_ids: Vec<String> = {
+      let st = self.inner.lock().await;
+      st.store
+        .accounts
+        .iter()
+        .filter(|a| a.auto_approve_on() && a.auth_state != "logged_out")
+        .map(|a| a.id.clone())
+        .collect()
+    };
+    if on_ids.is_empty() {
+      return;
+    }
+    for id in &on_ids {
+      let (is_warm, warm_on_before): (bool, Vec<String>) = {
+        let st = self.inner.lock().await;
+        (
+          st.warm_pool.contains_key(id),
+          on_ids
+            .iter()
+            .filter(|oid| st.warm_pool.contains_key(*oid))
+            .cloned()
+            .collect(),
+        )
+      };
+      if is_warm {
+        continue;
+      }
+      let _ = self.ensure_account_view(app, id, false).await;
+      // If fitting this account rotated another ON account out, stop:
+      // the rest are over the bound and take their turn on rotation
+      // ticks instead of thrashing every view in one pass.
+      let evicted_on = {
+        let st = self.inner.lock().await;
+        warm_on_before.iter().any(|oid| !st.warm_pool.contains_key(oid))
+      };
+      if evicted_on {
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    if force_rotate {
+      let next_cold = {
+        let st = self.inner.lock().await;
+        on_ids
+          .iter()
+          .find(|oid| !st.warm_pool.contains_key(*oid))
+          .cloned()
+      };
+      if let Some(next) = next_cold {
+        let _ = self.ensure_account_view(app, &next, false).await;
+      }
+    }
+  }
+
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
     let (active, relay_cfg) = {
       let st = self.inner.lock().await;
@@ -993,6 +1118,8 @@ impl AppManager {
     if let Some(aid) = active {
       let _ = self.ensure_account_view(app, &aid, true).await;
     }
+    // Auto-approve accounts are watched from launch, chat opened or not.
+    self.ensure_auto_approve_views(app, false).await;
     if relay_cfg.enabled {
       crate::relay::apply_relay_config(Arc::clone(self), app.clone(), relay_cfg);
     }
@@ -1001,9 +1128,11 @@ impl AppManager {
     let mgr_probe = Arc::clone(self);
     let app_probe = app.clone();
     tauri::async_runtime::spawn(async move {
+      let mut tick: u64 = 0;
       loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let (fg, bg_ids) = {
+        tick += 1;
+        let (fg, bg_ids, scan_targets) = {
           let st = mgr_probe.inner.lock().await;
           let fg = st.active_account_id.clone();
           let bgs: Vec<String> = st
@@ -1012,7 +1141,23 @@ impl AppManager {
             .filter(|(k, e)| Some((*k).clone()) != fg && e.ready)
             .map(|(k, _)| k.clone())
             .collect();
-          (fg, bgs)
+          // (webview label, is_foreground) for ready auto-approve views
+          let scans: Vec<(String, bool)> = st
+            .warm_pool
+            .iter()
+            .filter(|(k, e)| {
+              e.ready
+                && st
+                  .store
+                  .accounts
+                  .iter()
+                  .find(|a| a.id.as_str() == k.as_str())
+                  .map(|a| a.auto_approve_on())
+                  .unwrap_or(false)
+            })
+            .map(|(_, e)| (e.webview_label.clone(), e.is_foreground))
+            .collect();
+          (fg, bgs, scans)
         };
         let mut drain_ids: Vec<String> = bg_ids.clone();
         if let Some(id) = fg {
@@ -1022,8 +1167,25 @@ impl AppManager {
         for bg in bg_ids {
           mgr_probe.probe_background_bot_status(&app_probe, &bg).await;
         }
+        // Drive the auto-approve scan natively every tick as well as
+        // from the page interval, so a throttled hidden-view timer
+        // can never leave a pending card unclicked. Background views
+        // may open the Approvals panel; the visible page never does.
+        for (label, is_fg) in scan_targets {
+          if let Some(wv) = app_probe.get_webview(&label) {
+            let _ = wv.eval(if is_fg {
+              "window.__museAutoApproveBackground = false; window.__museScanAutoApprove && window.__museScanAutoApprove();"
+            } else {
+              "window.__museAutoApproveBackground = true; window.__museScanAutoApprove && window.__museScanAutoApprove();"
+            });
+          }
+        }
         for id in drain_ids {
           mgr_probe.drain_auto_approve_log(&app_probe, &id).await;
+        }
+        // Rotate over-bound auto-approve accounts in every ~45s.
+        if tick % 9 == 0 {
+          mgr_probe.ensure_auto_approve_views(&app_probe, true).await;
         }
       }
     });
@@ -1246,6 +1408,18 @@ impl AppManager {
           .unwrap_or_default();
         let pinned = arg0.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
         let auto_approve = arg0.get("autoApprove").and_then(|v| v.as_bool()).unwrap_or(false);
+        let auto_approve_mode = match arg0.get("autoApproveMode").and_then(|v| v.as_str()) {
+          Some("filtered") => "filtered".to_string(),
+          Some("full") => "full".to_string(),
+          Some(_) => "off".to_string(),
+          None => {
+            if auto_approve {
+              "filtered".into()
+            } else {
+              "off".into()
+            }
+          }
+        };
         let ck_raw = arg0.get("cookieText").and_then(|v| v.as_str()).unwrap_or("").trim();
         let cookies = if ck_raw.is_empty() { vec![] } else { parse_cookie_input(ck_raw)? };
         let email_hint = if cookies.is_empty() { None } else { extract_email_hint_from_cookies(&cookies) };
@@ -1285,7 +1459,8 @@ impl AppManager {
             pinned,
             tags,
             email_locked: false,
-            auto_approve,
+            auto_approve: auto_approve_mode != "off",
+            auto_approve_mode,
           });
           st.active_account_id = Some(id.clone());
           st.store.last_active_account_id = Some(id.clone());
@@ -1352,8 +1527,15 @@ impl AppManager {
           if let Some(pin) = arg0.get("pinned").and_then(|v| v.as_bool()) {
             st.store.accounts[idx].pinned = pin;
           }
-          if let Some(aa) = arg0.get("autoApprove").and_then(|v| v.as_bool()) {
-            st.store.accounts[idx].auto_approve = aa;
+          if let Some(mode) = arg0.get("autoApproveMode").and_then(|v| v.as_str()) {
+            let mode = mode.to_string();
+            st.store.accounts[idx].set_auto_approve_mode(&mode);
+          } else if let Some(aa) = arg0.get("autoApprove").and_then(|v| v.as_bool()) {
+            if !aa {
+              st.store.accounts[idx].set_auto_approve_mode("off");
+            } else if !st.store.accounts[idx].auto_approve_on() {
+              st.store.accounts[idx].set_auto_approve_mode("filtered");
+            }
           }
           if arg0.get("proxyUrl").is_some() {
             let np = normalize_account_proxy(arg0.get("proxyUrl").and_then(|v| v.as_str()))?;
@@ -1380,7 +1562,7 @@ impl AppManager {
             st.store.accounts[idx].cookie_expires_at_ms = exp;
             st.store.accounts[idx].cookie_session_only = sess;
             st.store.accounts[idx].auth_state = "authenticated".into();
-            st.store.accounts[idx].auto_approve = false;
+            st.store.accounts[idx].set_auto_approve_mode("off");
             if st.store.accounts[idx].email.is_none() {
               st.store.accounts[idx].email = extract_email_hint_from_cookies(&parsed);
             }
@@ -1403,6 +1585,22 @@ impl AppManager {
           }
         }
         self.sync_plugins_to_account(app, &id).await;
+        // Turning auto-approve on starts watching immediately, even
+        // if this account's chat has never been opened.
+        let is_on = self
+          .inner
+          .lock()
+          .await
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.id == id)
+          .map(|a| a.auto_approve_on())
+          .unwrap_or(false);
+        if is_on {
+          self.ensure_auto_approve_views(app, false).await;
+          self.sync_plugins_to_account(app, &id).await;
+        }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
 
@@ -1486,7 +1684,7 @@ impl AppManager {
             a.quota_percent = None;
             a.quota_detail = None;
             a.auth_state = "logged_out".into();
-            a.auto_approve = false;
+            a.set_auto_approve_mode("off");
             a.cookie_expires_at_ms = None;
             a.cookie_session_only = false;
           }
@@ -2605,6 +2803,7 @@ impl AppManager {
                 tags: vec![],
                 email_locked: false,
                 auto_approve: false,
+                auto_approve_mode: "off".into(),
               });
             }
             if st.active_account_id.is_none() {
@@ -2720,7 +2919,7 @@ impl AppManager {
     // backup/sync payload.
     let mut accounts = st.store.accounts.clone();
     for acc in &mut accounts {
-      acc.auto_approve = false;
+      acc.set_auto_approve_mode("off");
     }
     BackupPayload {
       version: 1,
@@ -2755,7 +2954,7 @@ impl AppManager {
           s.updated_accounts += 1;
         } else {
           let mut incoming = acc;
-          incoming.auto_approve = false;
+          incoming.set_auto_approve_mode("off");
           st.store.accounts.push(incoming);
           s.added_accounts += 1;
         }

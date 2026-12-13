@@ -39,6 +39,7 @@ export interface MuseDesktopApi {
     tags?: string[];
     pinned?: boolean;
     autoApprove?: boolean;
+    autoApproveMode?: "off" | "filtered" | "full";
   }) => Promise<ManagerSnapshot>;
   selectAccount: (accountId: string) => Promise<ManagerSnapshot>;
   updateAccount: (payload: {
@@ -52,6 +53,7 @@ export interface MuseDesktopApi {
     tags?: string[];
     pinned?: boolean;
     autoApprove?: boolean;
+    autoApproveMode?: "off" | "filtered" | "full";
   }) => Promise<ManagerSnapshot>;
   togglePinAccount: (accountId: string) => Promise<ManagerSnapshot>;
   deleteAccount: (accountId: string) => Promise<ManagerSnapshot>;

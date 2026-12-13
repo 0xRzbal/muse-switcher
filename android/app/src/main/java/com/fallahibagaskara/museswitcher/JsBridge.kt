@@ -66,12 +66,15 @@ class Scripts(private val context: Context) {
     private val autoApproveTemplate: String = asset("auto-approve.js")
 
     /**
-     * Per-account auto-approve watcher with this account's opt-in baked
-     * in (same vetting rules as desktop/iOS). Native code can flip
-     * window.__museAutoApprove live when the user toggles the setting.
+     * Per-account auto-approve watcher with this account's mode baked
+     * in (identical script to iOS). Native code can flip
+     * window.__museAutoApprove / __museAutoApproveFull live when the
+     * user changes the mode.
      */
-    fun autoApprove(enabled: Boolean): String = autoApproveTemplate
+    fun autoApprove(enabled: Boolean, full: Boolean = false): String = autoApproveTemplate
         .replace("__MUSE_AUTO_APPROVE_INITIAL__", if (enabled) "true" else "false")
+        .replace("__MUSE_AUTO_APPROVE_FULL__",
+            if (enabled && full) "true" else "false")
     val raf: String = asset("raf.js")
     val netHook: String = asset("nethook.js")
     val wake: String = asset("wake.js")

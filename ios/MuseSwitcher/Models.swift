@@ -26,11 +26,23 @@ struct MuseAccount: Identifiable, Codable, Equatable {
     /// the plain cookie backup, whose format (PlainCookieBackupAccount
     /// below) has no proxy field at all and is deliberately unchanged.
     var proxy: AccountProxySettings?
-    /// Per-account auto-approve opt-in (v1.7.6). Default OFF: only an
-    /// account the user explicitly marked auto-clicks one-time tool
-    /// approvals. Local to this device — the plain cookie backup has no
-    /// such field, so it never travels with an export/import.
+    /// Per-account auto-approve opt-in (v1.7.6), three states:
+    /// OFF (autoApprove false, the default), Filtered (autoApprove
+    /// true, autoApproveFull false — danger cards stay manual), Full
+    /// (both true — every standard one-time Allow/Approve card is
+    /// clicked, payment/delete/password included; "Always allow"
+    /// still never). An account that was simply ON before modes
+    /// existed decodes as Filtered. Local to this device — the plain
+    /// cookie backup has neither field, so the mode never travels
+    /// with an export/import.
     var autoApprove: Bool = false
+    var autoApproveFull: Bool = false
+
+    /// Badge wording for the account card.
+    var autoApproveModeLabel: String {
+        if !autoApprove { return "OFF" }
+        return autoApproveFull ? "Full" : "Filtered"
+    }
 
     init(
         id: UUID = UUID(),
@@ -41,7 +53,8 @@ struct MuseAccount: Identifiable, Codable, Equatable {
         createdAt: Date = Date(),
         lastOpenedAt: Date? = nil,
         proxy: AccountProxySettings? = nil,
-        autoApprove: Bool = false
+        autoApprove: Bool = false,
+        autoApproveFull: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -52,13 +65,14 @@ struct MuseAccount: Identifiable, Codable, Equatable {
         self.lastOpenedAt = lastOpenedAt
         self.proxy = proxy
         self.autoApprove = autoApprove
+        self.autoApproveFull = autoApproveFull
     }
 
     // proxy MUST stay in CodingKeys: with a hand-written decoder the
     // synthesized encoder encodes exactly these keys, so omitting
     // proxy here would silently drop it on every save.
     enum CodingKeys: String, CodingKey {
-        case id, name, email, colorHex, cookies, createdAt, lastOpenedAt, proxy, autoApprove
+        case id, name, email, colorHex, cookies, createdAt, lastOpenedAt, proxy, autoApprove, autoApproveFull
     }
 
     /// Hand-written so accounts.json from older builds (no proxy /
@@ -74,6 +88,8 @@ struct MuseAccount: Identifiable, Codable, Equatable {
         lastOpenedAt = try c.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
         proxy = try c.decodeIfPresent(AccountProxySettings.self, forKey: .proxy)
         autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
+        // Absent in older accounts.json: ON meant Filtered, never Full.
+        autoApproveFull = try c.decodeIfPresent(Bool.self, forKey: .autoApproveFull) ?? false
     }
 
     var isLoggedIn: Bool { !cookies.isEmpty }

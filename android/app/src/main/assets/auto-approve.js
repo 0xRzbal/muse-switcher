@@ -1,7 +1,9 @@
-// Auto-approve watcher, per-account opt-in (default OFF).
-// Native code replaces __MUSE_AUTO_APPROVE_INITIAL__ with this account's
-// setting and can flip window.__museAutoApprove live when the user
-// toggles it. Same vetting rules as desktop; see comments inside.
+// Auto-approve watcher, per-account opt-in (default OFF), three modes:
+// OFF / Filtered / Full. Native code replaces the two placeholders with
+// this account's setting and can flip window.__museAutoApprove /
+// window.__museAutoApproveFull live when the user changes the mode.
+// Identical script on iOS (embedded in WebViewManager.swift) and
+// Android (assets/auto-approve.js); keep the two copies in sync.
 (() => {
   try {
     if (location.protocol !== 'https:') return;
@@ -10,33 +12,66 @@
     if (host !== 'muse.ai' && !host.endsWith('.muse.ai')) return;
     if (window.__museAutoApproveInstalled) {
       window.__museAutoApprove = __MUSE_AUTO_APPROVE_INITIAL__;
+      window.__museAutoApproveFull = __MUSE_AUTO_APPROVE_FULL__;
       return;
     }
     window.__museAutoApproveInstalled = true;
     window.__museAutoApprove = __MUSE_AUTO_APPROVE_INITIAL__;
-    // Auto-approve watcher (per-account opt-in, default OFF).
-    // Native code sets window.__museAutoApprove for THIS account's page
-    // only; every other account's page keeps it false and nothing here
-    // ever clicks. The click rule is deliberately narrow — when in
-    // doubt, do nothing and let the human decide:
+    window.__museAutoApproveFull = __MUSE_AUTO_APPROVE_FULL__;
+    // The click rule is deliberately narrow — when in doubt, do nothing
+    // and let the human decide. Both modes:
     // - muse.ai top frame only;
     // - the button label is exactly a one-time "Allow" / "Approve"
-    //   (never "Always allow", "Confirm", "Continue", "Authorize"...);
+    //   (never "Always allow" — a permanent grant is never auto-clicked,
+    //   not even in Full — and never "Confirm", "Continue",
+    //   "Authorize"...);
     // - it sits in a standard approval scope (dialog / permission /
-    //   approval card, or a small inline tool-approval card) that also
-    //   offers a Deny/Reject/Cancel button and reads like an approval
-    //   request;
-    // - the card text matches no danger rule (payment/purchase,
-    //   sending mail/messages to people, deleting data, passwords /
-    //   credentials / security changes, sign-out, invites, publishing,
-    //   destructive shell commands, any currency amount...);
+    //   approval card, a "Needs review" sheet, or a small inline
+    //   tool-approval card anywhere in the document, portals included)
+    //   that also offers a Deny/Reject/Cancel button and reads like an
+    //   approval request;
     // - the card contains no form fields (nothing to type into);
-    // - rate caps: per-button cooldown plus at most 12 clicks/minute.
-    // Every click is queued in __museAutoApproveLog as {at, label}
-    // only — never card text — for the native audit log to drain.
-    const BASE_DANGER_RE = /删除|移除|清空|注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|发送邮件|发送消息|邀请|发布|停用|封禁|格式化|覆盖|\bdelete\b|\bremove\b|\berase\b|\bwipe\b|\btrash\b|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|share with|\bpublish\b|post publicly|send (?:an? )?(?:email|message|sms|text message)\b|\bemail to\b|\bmessage to\b|\bwhatsapp\b|\btelegram\b|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
-    const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
+    // - rate caps: per-button cooldown plus at most 12 clicks/minute;
+    // - every click is queued in __museAutoApproveLog as {at, label}
+    //   only — never card text — for the native audit log to drain.
+    // Filtered additionally refuses danger cards (see isDanger below):
+    // payment/purchase, passwords/credentials/security, sign-out,
+    // invites, sharing with people, sending email/messages to a person,
+    // destructive shell commands, currency amounts, and cards whose
+    // MAIN purpose is deleting. Publishing / posting / uploading /
+    // scheduling content is NOT danger, and a delete/remove word in the
+    // task description does not block a publish/upload card (the
+    // WoopSocial media-upload card that says "then remove the content
+    // folder" is exactly that case).
+    // Full skips the danger check entirely: every standard one-time
+    // Allow/Approve card is clicked whatever the task — payment,
+    // deleting and password cards included. The user picks Full
+    // explicitly per account, with a warning; it is never the default
+    // and an account that was simply ON before modes existed stays
+    // Filtered.
+    // Native code sets window.__museAutoApproveHidden = true only for a
+    // page the user is NOT looking at (hidden watcher web view /
+    // background service). Only then may the watcher open the global
+    // Approvals panel / "Needs review" entry itself when no card is on
+    // screen yet; a page on screen is never navigated or rearranged.
+    const HARD_DANGER_RE = /注销|退出登录|退出账户|确认退出|支付|付款|购买|订阅|充值|转账|密码|更改邮箱|邀请|停用|封禁|格式化|覆盖|\bformat\b|\boverwrite\b|\blog ?out\b|\bsign ?out\b|\bdeactivate\b|\bpassword\b|\bpasscode\b|\bcredential|\bapi[ _-]?key\b|\bsecret\b|\baccess token\b|\btwo-factor\b|\b2fa\b|security settings|change (?:your )?email|\bpayment\b|\bpay now\b|\bpurchase\b|\bbuy\b|\bcheckout\b|\bbilling\b|\bsubscribe\b|\bsubscription\b|\bcharge\b|\bbank\b|credit card|debit card|send money|transfer money|\binvite\b|share with|\brm\s+-|\bsudo\b|\bmkfs\b|\bdd\s+if=|[$€£¥]|\bRp\.?\s?\d|\b\d+(?:\.\d+)?\s?(?:usd|eur|idr)\b/i;
+    // Sending to a PERSON stays manual in Filtered, even inside a
+    // publish task description.
+    const SEND_PERSON_RE = /发送邮件|发送消息|send (?:an? )?(?:email|message|sms|text message|dm|direct message)\b|\bemail to\b|\bmessage to\b|\bdirect message\b/i;
+    // Messaging platforms: a card about them is manual unless it is
+    // publishing/posting content there (channel post etc.).
+    const PLATFORM_SEND_RE = /\bwhatsapp\b|\btelegram\b/i;
+    const DELETE_RE = /删除|移除|清空|\bdelete\b|\bremove\b|\berase\b|\bwipe\b|\btrash\b|\bpurge\b|\bdestroy\b/i;
+    // Content publishing is the job these accounts run; never danger.
+    const PUBLISH_RE = /发布|上传|帖子|发帖|\bpublish(?:ing|ed)?\b|\bpost(?:ing|ed)?\b|\bposts\b|\bupload(?:ing|ed|s)?\b|\bschedul(?:e|ing|ed)\b|media[_ ]uploads?|posts[_ ]create/i;
+    // A card whose main purpose is deleting: the request itself says
+    // "allow X to delete/remove ...", or the MCP tool name is a delete
+    // tool (files_delete, delete_file, ...). A delete word buried in a
+    // publish/upload task description matches neither.
+    const DELETE_PRIMARY_RE = /\ballow\s+.{0,40}?\bto\s+(?:delete|remove|erase|wipe|trash|purge|destroy)\b|(?:^|[\s:：])(?:delete|remove|erase|wipe|trash|purge)_[a-z]|[a-z]_(?:delete|remove|erase|wipe|trash|purge)(?:\b|_)/i;
+    const PROMPT_RE = /授权|审批|权限|批准|请求允许|请求执行|需要你的允许|需要您的允许|需要确认|等待确认|待确认|待批准|是否(?:允许|批准|授权|同意|继续)|要允许|你的助手想要|助手想要|approve|approval|authorize|permission|needs review|pending approval|wants to|would like to|needs approval|waiting for (?:your )?(?:approval|confirmation)|confirm|allow\s+.{0,32}\bto\b/i;
     // Clickable labels: one-time allow/approve ONLY, exact match.
+    // "Always allow" is absent on purpose and stays manual in Full too.
     const SINGLE_APPROVE_BTN_RE = /^(?:allow|allow once|allow this time|approve|approve once|允许|允许一次|仅允许一次|本次允许|批准)$/i;
     // Detection-only labels (pending-approval badge): broader on purpose.
     // Nothing in this list is ever auto-clicked unless it also matches
@@ -45,11 +80,31 @@
     const REJECT_BTN_RE = /^(?:拒绝|不允许|不批准|取消|暂不|以后再说|deny|decline|reject|don't allow|do not allow|cancel|never)$/i;
     const clickedAt = new WeakMap();
     const clickTimes = [];
+    let lastPanelOpenAt = 0;
     const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
     const isDanger = (txt) => {
-      if (BASE_DANGER_RE.test(txt)) return true;
+      // Full mode: no danger check at all (the exact-label, scope,
+      // no-form, cooldown and rate-cap rules still apply).
+      if (window.__museAutoApproveFull === true) return false;
       const extra = window.__museAutoApproveExtraDanger || '';
-      return extra ? extra.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean).some((w) => txt.toLowerCase().includes(w.toLowerCase())) : false;
+      if (extra && extra.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean)
+          .some((w) => txt.toLowerCase().includes(w.toLowerCase()))) return true;
+      if (HARD_DANGER_RE.test(txt)) return true;
+      if (SEND_PERSON_RE.test(txt)) return true;
+      const publishing = PUBLISH_RE.test(txt);
+      if (PLATFORM_SEND_RE.test(txt) && !publishing) return true;
+      if (DELETE_RE.test(txt)) {
+        if (DELETE_PRIMARY_RE.test(txt)) return true;
+        // Delete word in the headline request (first sentence) with no
+        // publish/upload in that same headline: deleting is the job.
+        const head = txt.split(/[.!?。！？\n]/)[0].slice(0, 220);
+        if (DELETE_RE.test(head) && !PUBLISH_RE.test(head)) return true;
+        // Otherwise a delete/remove mention inside a publish/upload
+        // task description does not block the card; with no publish
+        // context at all it stays manual, as before.
+        if (!publishing) return true;
+      }
+      return false;
     };
     const isNotHidden = (el) => {
       if (!el || !el.isConnected) return false;
@@ -69,10 +124,10 @@
       const txt = (box.innerText || box.textContent || '').trim();
       if (!txt || txt.length > maxText || !PROMPT_RE.test(txt) || isDanger(txt)) return null;
       // A card with fields is a form (credentials, amounts, recipients),
-      // never a plain tool approval.
+      // never a plain tool approval — in Full mode too.
       if (box.querySelector('input, textarea, select, [contenteditable="true"]')) return null;
       const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter(isClickable);
-      if (btns.length < 2 || btns.length > 6) return null;
+      if (btns.length < 2 || btns.length > 8) return null;
       if (!btns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) return null;
       const singles = btns.filter((b) => SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
       if (singles.length !== 1) return null;
@@ -89,23 +144,23 @@
         const hit = vetApprovalScope(box, 2500);
         if (hit) return hit;
       }
-      // Inline tool-approval card in the chat stream: start from an
-      // exact one-time Allow/Approve button and walk up to the smallest
-      // ancestor that also holds a reject button. The ancestor must
-      // still pass every vetting rule above, text cap included, so a
-      // whole message quoting an approval can never qualify.
-      const mainEl = document.querySelector('main, [role="main"]') || document.body;
-      if (mainEl) {
-        const singles = Array.from(mainEl.querySelectorAll('button, [role="button"]'))
-          .filter((b) => isClickable(b) && SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
-        for (const btn of singles) {
-          let parent = btn.parentElement;
-          for (let depth = 0; depth < 5 && parent && parent !== mainEl && parent !== document.body; depth++) {
-            const hit = vetApprovalScope(parent, 1500);
-            if (hit === btn) return btn;
-            if (hit) break;
-            parent = parent.parentElement;
-          }
+      // Inline tool-approval card or "Needs review" sheet: start from an
+      // exact one-time Allow/Approve button anywhere in the document
+      // (chat stream, global Approvals panel, portal sheet at the end
+      // of body — the old scan only looked inside <main>, so a sheet
+      // rendered outside it was never even seen) and walk up to the
+      // smallest ancestor that also holds a reject button. The ancestor
+      // must still pass every vetting rule above, text cap included, so
+      // a whole message quoting an approval can never qualify.
+      const singles = Array.from(document.querySelectorAll('button, [role="button"]'))
+        .filter((b) => isClickable(b) && SINGLE_APPROVE_BTN_RE.test(getLbl(b)));
+      for (const btn of singles) {
+        let parent = btn.parentElement;
+        for (let depth = 0; depth < 8 && parent && parent !== document.body; depth++) {
+          const hit = vetApprovalScope(parent, 2500);
+          if (hit === btn) return btn;
+          if (hit) break;
+          parent = parent.parentElement;
         }
       }
       return null;
@@ -145,6 +200,30 @@
       }
       return false;
     };
+    // Hidden watcher page only (native sets __museAutoApproveHidden):
+    // when no vetted card is on screen and no (blocked/manual) card is
+    // already showing, open the global Approvals panel / "Needs review"
+    // entry so the pending card renders. At most once per 15s, and
+    // never on a page the user is looking at.
+    const maybeOpenApprovalsPanel = () => {
+      if (window.__museAutoApproveHidden !== true) return false;
+      const now = Date.now();
+      if (now - lastPanelOpenAt < 15000) return false;
+      if (hasPendingApproval()) return false;
+      const cands = Array.from(document.querySelectorAll('button, [role="button"], a'))
+        .filter((b) => isClickable(b));
+      const target = cands.find((b) => {
+        const lbl = getLbl(b);
+        const aria = b.getAttribute('aria-label') || '';
+        if (SINGLE_APPROVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
+        return /^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
+          || /\bapprovals?\b/i.test(aria);
+      });
+      if (!target) return false;
+      lastPanelOpenAt = now;
+      target.click();
+      return true;
+    };
     window.__museFindAuthPrompt = findApprovalTarget;
     window.__museHasPendingApproval = hasPendingApproval;
     if (!Array.isArray(window.__museAutoApproveLog)) window.__museAutoApproveLog = [];
@@ -152,7 +231,10 @@
     window.__museScanAutoApprove = () => {
       if (window.__museAutoApprove !== true) return false;
       const btn = findApprovalTarget();
-      if (!btn) return false;
+      if (!btn) {
+        try { maybeOpenApprovalsPanel(); } catch (_) {}
+        return false;
+      }
       const now = Date.now();
       const cd = Math.max(1500, Number(window.__museAutoApproveCooldownMs) || 4000);
       if (now - (clickedAt.get(btn) || 0) < cd) return false;
@@ -161,7 +243,10 @@
       clickedAt.set(btn, now);
       clickTimes.push(now);
       btn.click();
-      window.__museAutoApproveLog.push({ at: now, label: getLbl(btn) });
+      window.__museAutoApproveLog.push({
+        at: now,
+        label: getLbl(btn) + (window.__museAutoApproveFull === true ? ' (Full)' : ' (Filtered)')
+      });
       if (window.__museAutoApproveLog.length > 100) window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length - 100);
       return true;
     };

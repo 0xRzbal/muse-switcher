@@ -2,17 +2,23 @@ package com.fallahibagaskara.museswitcher
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.Manifest
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -99,6 +105,24 @@ class MainActivity : Activity() {
     private var popupHostLabel: TextView? = null
     private var accountHostLabel: TextView? = null
     private var accountHostAccountId: String? = null
+    // Update check (UpdateCheck.kt): cached banner state, the
+    // DownloadManager completion receiver, and the round-trip to the
+    // "install unknown apps" setting. mainReady guards onResume when
+    // onCreate stopped at the blocking WebView screen.
+    private var mainReady = false
+    private var currentVersion: String? = null
+    private var updateInfo: UpdateInfo? = null
+    private var updateDownloading = false
+    private var updateReceiver: BroadcastReceiver? = null
+    private var updateReceiverRegistered = false
+    // Foreground auto-approve watcher: accounts whose hidden pages are
+    // mounted behind the UI right now (max 4, rotating every 60s).
+    private var aaWatchedIds: List<String> = emptyList()
+    private var aaRotation = 0
+    private var aaTickCount = 0
+    private var awaitingInstallPermission = false
+    private var updateAfterPermission: UpdateInfo? = null
+    private var activityResumed = false
 
     companion object {
         private const val REQ_IMPORT_FILE = 41
@@ -137,10 +161,9 @@ class MainActivity : Activity() {
         webViews.protectedIds = {
             val ids = mutableSetOf<String>()
             (screen as? Screen.Account)?.let { ids.add(it.id) }
-            // Auto-approve accounts stay cached while background mode is on.
-            if (AutoApproveService.isEnabled(this)) {
-                store.accounts.filter { it.autoApprove }.forEach { ids.add(it.id) }
-            }
+            // Watched auto-approve accounts stay cached (foreground
+            // hidden pages; the background service has its own views).
+            ids.addAll(aaWatchedIds)
             store.accounts.forEach { acc ->
                 val v = webViews.existing(acc.id)
                 if (v != null && engine.mountedWebViews.any { it === v }) ids.add(acc.id)
@@ -177,21 +200,80 @@ class MainActivity : Activity() {
         root.addView(uiLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         root.addView(popupLayer, FrameLayout.LayoutParams(ui.match, ui.match))
         setContentView(root)
+        // Update banner from the cached check (no network yet), then
+        // the once-a-day check itself. A pending update download from
+        // a previous process is picked up again here; one for a
+        // version that is no longer newer (update already installed)
+        // is forgotten instead of offering the old .apk again.
+        currentVersion = UpdateCheck.installedVersion(this)
+        updateInfo = UpdateCheck.cachedInfo(this)
+        val pendingId = UpdateCheck.pendingDownloadId(this)
+        if (pendingId != -1L) {
+            val pendingVersion = UpdateCheck.pendingDownloadVersion(this)
+            if (pendingVersion == null ||
+                !UpdateCheck.isNewer(pendingVersion, currentVersion)
+            ) {
+                UpdateCheck.clearPendingDownload(this)
+            } else {
+                registerUpdateReceiver()
+                val status = downloadStatus(pendingId)
+                updateDownloading = status == DownloadManager.STATUS_PENDING ||
+                    status == DownloadManager.STATUS_RUNNING ||
+                    status == DownloadManager.STATUS_PAUSED
+            }
+        }
+        mainReady = true
         show(Screen.Dashboard)
-        // Collect auto-approve clicks into the audit log.
+        maybeCheckForUpdate()
+        // Foreground auto-approve watcher tick: keep hidden pages for
+        // ON accounts mounted behind the UI (dashboard included, no
+        // need to open each chat), scan them natively every 5s, and
+        // collect clicks into the audit log.
         scope.launch {
             while (true) {
                 delay(5000)
+                aaTickCount++
+                if (aaTickCount % 12 == 0) aaRotation++ // rotate / 60s
+                refreshAutoApproveWatch()
+                val onScreenId = (screen as? Screen.Account)?.id
                 for (id in webViews.liveIds()) {
+                    val acc = store.account(id)
+                    if (acc?.autoApprove == true) {
+                        webViews.scanAutoApprove(id, hidden = id != onScreenId)
+                    }
                     webViews.drainAutoApproveLog(id)
-                    AutoApproveService.saveLastUrl(
-                        this@MainActivity, id, webViews.existing(id)?.url)
+                    if (id == onScreenId) {
+                        AutoApproveService.saveLastUrl(
+                            this@MainActivity, id, webViews.existing(id)?.url)
+                    }
                 }
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        if (!mainReady) return
+        handleUpdateResume()
+        // Cheap when not due: UpdateCheck returns without network
+        // traffic unless a day has passed since the last attempt.
+        maybeCheckForUpdate()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        updateReceiver?.let { receiver ->
+            if (updateReceiverRegistered) {
+                try { unregisterReceiver(receiver) } catch (e: Exception) { }
+            }
+        }
+        updateReceiver = null
+        updateReceiverRegistered = false
         scope.cancel()
         super.onDestroy()
     }
@@ -305,7 +387,81 @@ class MainActivity : Activity() {
             is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
         }
         uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
+        refreshAutoApproveWatch()
         syncWebLayer()
+    }
+
+    /**
+     * Foreground watcher: mount hidden pages (behind the UI, in
+     * webLayer) for auto-approve accounts so approvals are clicked
+     * from the dashboard / another account, without opening each
+     * chat. Max 4 at a time; when more are ON the batch rotates
+     * every 60 seconds (aaRotation, advanced by the tick loop).
+     *
+     * Android's proxy is process-wide, so only accounts sharing one
+     * route can be watched together: with an account on screen that
+     * is its route (other-route accounts are paused, never fetched
+     * through the wrong proxy); on the dashboard the batch is one
+     * route group at a time and the proxy is applied (awaited)
+     * before any page in the batch loads. Existing pages are never
+     * navigated or reloaded here; a never-opened account loads
+     * muse.ai root, whose global Approvals panel the hidden watcher
+     * opens itself. Group rounds own the route while they run, so
+     * the watcher does not create pages or switch proxy then.
+     */
+    private fun refreshAutoApproveWatch() {
+        if (!::webViews.isInitialized || !::engine.isInitialized) return
+        val aa = store.accounts.filter { it.autoApprove }
+        if (aa.isEmpty()) {
+            if (aaWatchedIds.isNotEmpty()) { aaWatchedIds = emptyList(); syncWebLayer() }
+            return
+        }
+        if (engine.isRunning) return
+        val onScreenId = (screen as? Screen.Account)?.id
+        val onScreen = onScreenId?.let { store.account(it) }
+        val batch: List<MuseAccount> = if (onScreen != null) {
+            val key = webViews.effectiveProxyKey(onScreen)
+            aa.filter { webViews.effectiveProxyKey(it) == key }.take(4)
+        } else {
+            // Route groups in account order, chunked to 4; rotate.
+            val groups = aa.groupBy { webViews.effectiveProxyKey(it) }
+                .values.flatMap { it.chunked(4) }
+            groups[aaRotation % groups.size]
+        }
+        val batchIds = batch.map { it.id }
+        // Pause ON accounts outside the batch (wrong route / rotated
+        // out) so their pages cannot fetch through another route;
+        // resume the batch. The on-screen page is never paused.
+        for (acc in aa) {
+            val v = webViews.existing(acc.id) ?: continue
+            if (acc.id == onScreenId) continue
+            try {
+                if (acc.id in batchIds) v.onResume() else v.onPause()
+            } catch (e: Exception) { }
+        }
+        if (batchIds == aaWatchedIds &&
+            batch.all { webViews.existing(it.id) != null }) {
+            syncWebLayer()
+            return
+        }
+        aaWatchedIds = batchIds
+        if (onScreen != null) {
+            // Route already applied for the on-screen account; batch
+            // shares it, so creating pages cannot leak routes.
+            batch.forEach { webViews.webView(it) }
+            syncWebLayer()
+        } else {
+            val first = batch.firstOrNull() ?: return
+            scope.launch {
+                if (webViews.prepareProxyFor(first)) {
+                    // Still the wanted batch and still no account open?
+                    if (aaWatchedIds == batchIds && screen !is Screen.Account) {
+                        batch.forEach { webViews.webView(it) }
+                        syncWebLayer()
+                    }
+                }
+            }
+        }
     }
 
     /** Streaming/quota updates: patch the thread in place, redraw simple screens. */
@@ -323,10 +479,13 @@ class MainActivity : Activity() {
     }
 
     private fun syncWebLayer() {
-        // Group waves stay attached behind the UI; the account on screen
-        // owns its WebView in the UI layer instead.
+        // Group waves and hidden auto-approve watcher pages stay
+        // attached behind the UI; the account on screen owns its
+        // WebView in the UI layer instead.
         val onScreen = (screen as? Screen.Account)?.let { webViews.existing(it.id) }
-        val wanted = engine.mountedWebViews.filter { it !== onScreen }
+        val watched = aaWatchedIds.mapNotNull { webViews.existing(it) }
+        val wanted = (engine.mountedWebViews + watched)
+            .distinct().filter { it !== onScreen }
         val current = (0 until webLayer.childCount).map { webLayer.getChildAt(it) }
         for (child in current) if (wanted.none { it === child }) webLayer.removeView(child)
         for (view in wanted) {
@@ -461,6 +620,15 @@ class MainActivity : Activity() {
         col.addView(titleRow)
         col.addView(ui.spacer(16))
 
+        // Update banner: only when a strictly newer release is known
+        // and that version was not dismissed with Later. With 1.7.6
+        // installed and v1.7.5 the latest release, updateInfo is null
+        // and nothing is drawn here.
+        updateInfo?.let { info ->
+            col.addView(updateBanner(info))
+            col.addView(ui.spacer(16))
+        }
+
         if (store.accounts.isEmpty()) {
             // iOS emptyState.
             val empty = ui.column()
@@ -579,7 +747,7 @@ class MainActivity : Activity() {
                 if (acc.autoApprove) {
                     inner.addView(ui.spacer(8))
                     inner.addView(ui.label(
-                        "🛡 Auto-approve ON — tool Allow buttons are clicked automatically",
+                        "🛡 Auto-approve ${acc.autoApproveModeLabel} — tool Allow buttons are clicked automatically",
                         13f, ui.warn, true))
                 }
                 inner.addView(ui.spacer(14))
@@ -595,10 +763,14 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(12))
         val aaInner = ui.column()
         aaInner.addView(ui.mutedLabel(
-            "Off by default, per account. Turn it on in Manage accounts for one account only. " +
-                "Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked; " +
-                "payment, sending email/messages, deleting, passwords/security, “Always allow” and anything " +
-                "ambiguous always stay manual. The setting is local to this phone and is not included in cookie backups.", 13f))
+            "Off by default, per account (Manage accounts): Filtered clicks one-time “Allow” " +
+                "buttons but keeps payment, sending email/messages to people, delete-purpose, " +
+                "password/security and “Always allow” cards manual — publish/post/upload/schedule " +
+                "content is allowed. Full clicks every standard one-time “Allow”/“Approve” card " +
+                "whatever the task, payment/delete/password included; only “Always allow” is never " +
+                "clicked. While the app is in front, up to 4 auto-approve accounts are watched in " +
+                "hidden pages (rotating every 60 seconds when more are on), so you do not need to " +
+                "open each chat. The setting is local to this phone and is not included in cookie backups.", 13f))
         aaInner.addView(ui.spacer(10))
         val bgOn = AutoApproveService.isEnabled(this)
         val aaAccounts = store.accounts.filter { it.autoApprove }
@@ -609,8 +781,8 @@ class MainActivity : Activity() {
         aaInner.addView(ui.mutedLabel(
             "Keeps the pages of auto-approve accounts alive in a foreground service " +
                 "(persistent notification, Stop button included), so approvals are clicked " +
-                "while you are away — even after closing the app from recents. Open each " +
-                "account once first so its chat page is known. Accounts with an active " +
+                "while you are away — even after closing the app from recents. It loads the " +
+                "muse.ai home page and opens the Approvals panel itself. Accounts with an active " +
                 "proxy are skipped in background mode (Android proxy is app-wide; their " +
                 "page is never fetched direct). Max ${AutoApproveService.MAX_ACCOUNTS} accounts. " +
                 "Uses some battery while on.", 13f))
@@ -659,6 +831,370 @@ class MainActivity : Activity() {
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
+    }
+
+    // ---- Update check banner, download, install (UpdateCheck.kt) ----
+
+    private fun updateBanner(info: UpdateInfo): View {
+        val inner = ui.column()
+        inner.addView(ui.label("Update v${info.version} available", 17f, ui.text, true))
+        inner.addView(ui.spacer(4))
+        inner.addView(ui.mutedLabel(
+            "You have v${currentVersion ?: "?"}." +
+                if (info.apkUrl != null) {
+                    " Tap Update to download the Android .apk from GitHub Releases " +
+                        "and install it over this copy \u2014 your accounts stay on this phone."
+                } else {
+                    " No .apk was found in that release, so Update opens the release page instead."
+                }, 13f))
+        inner.addView(ui.spacer(10))
+        val row = ui.row()
+        val updateButton = ui.button(
+            if (updateDownloading) "Downloading\u2026" else "Update",
+            primary = true
+        ) { startUpdate(info) }
+        if (updateDownloading) {
+            updateButton.isEnabled = false
+            updateButton.alpha = 0.6f
+        }
+        row.addView(updateButton, ui.lp(0, weight = 1f, end = 8))
+        row.addView(ui.button("Later") { dismissUpdate(info) }, ui.lp(0, weight = 1f))
+        inner.addView(row)
+        return ui.cardView(inner)
+    }
+
+    /** Once-a-day check; redraws the dashboard only if the banner changed. */
+    private fun maybeCheckForUpdate() {
+        scope.launch {
+            val before = updateInfo
+            UpdateCheck.checkIfDue(this@MainActivity)
+            val after = UpdateCheck.cachedInfo(this@MainActivity)
+            updateInfo = after
+            if (after != before && screen == Screen.Dashboard) show(Screen.Dashboard)
+        }
+    }
+
+    private fun dismissUpdate(info: UpdateInfo) {
+        // Later also stops an in-flight update download: dismissing
+        // the version and then being offered its installer anyway
+        // would contradict the tap.
+        val pendingId = UpdateCheck.pendingDownloadId(this)
+        if (pendingId != -1L) {
+            try {
+                (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager)
+                    .remove(pendingId)
+            } catch (e: Exception) { }
+            UpdateCheck.clearPendingDownload(this)
+        }
+        updateDownloading = false
+        UpdateCheck.dismiss(this, info.version)
+        if (updateInfo?.version == info.version) updateInfo = null
+        toast("Update v${info.version} hidden. The next version will show again.")
+        if (screen == Screen.Dashboard) show(Screen.Dashboard)
+    }
+
+    private fun canInstallPackages(): Boolean =
+        packageManager.canRequestPackageInstalls()
+
+    private fun startUpdate(info: UpdateInfo) {
+        // A download from an earlier tap (or a previous process) may
+        // already be running or finished: reuse it, never queue the
+        // same .apk twice.
+        val pendingId = UpdateCheck.pendingDownloadId(this)
+        if (pendingId != -1L) {
+            when (downloadStatus(pendingId)) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    tryInstallDownloaded(pendingId, info)
+                    return
+                }
+                DownloadManager.STATUS_PENDING,
+                DownloadManager.STATUS_RUNNING,
+                DownloadManager.STATUS_PAUSED -> {
+                    updateDownloading = true
+                    toast("Update v${info.version} is already downloading\u2026")
+                    if (screen == Screen.Dashboard) show(Screen.Dashboard)
+                    return
+                }
+                else -> {
+                    UpdateCheck.clearPendingDownload(this)
+                    updateDownloading = false
+                }
+            }
+        }
+        if (info.apkUrl == null) {
+            openReleasePage(info)
+            return
+        }
+        // Ask for the install permission before downloading, so the
+        // user is not left holding an .apk Android will not install.
+        // It is checked again at install time in case it was revoked
+        // while the download ran.
+        if (!canInstallPackages()) {
+            requestInstallPermission(info, afterDownload = false)
+            return
+        }
+        startUpdateDownload(info)
+    }
+
+    /**
+     * Android 8+ "install unknown apps" is per app: send the user to
+     * this app's setting and continue automatically on return
+     * (handleUpdateResume) once it is granted.
+     */
+    private fun requestInstallPermission(info: UpdateInfo, afterDownload: Boolean) {
+        confirm(
+            "Allow installing updates?",
+            "Android asks once per app before it may install an update. " +
+                "On the next screen, allow Muse Switcher to install unknown apps, " +
+                "then come back \u2014 the update continues from here. " +
+                "Your accounts are not touched.",
+            "Open setting"
+        ) {
+            awaitingInstallPermission = true
+            updateAfterPermission = if (afterDownload) null else info
+            try {
+                startActivity(Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")))
+            } catch (e: Exception) {
+                awaitingInstallPermission = false
+                updateAfterPermission = null
+                toast("Could not open that setting \u2014 opening the release page instead.")
+                openReleasePage(info)
+            }
+        }
+    }
+
+    private fun startUpdateDownload(info: UpdateInfo) {
+        val url = info.apkUrl
+        if (url == null) {
+            openReleasePage(info)
+            return
+        }
+        registerUpdateReceiver()
+        try {
+            val fileName = info.apkName ?: "MuseSwitcher-${info.version}.apk"
+            // DownloadManager is a system process fetching direct: it
+            // does not use the WebView ProxyController account proxy,
+            // and no account cookies are attached \u2014 this is a
+            // public GitHub asset. Same public Downloads destination
+            // as chat downloads, no storage permission needed.
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setTitle(fileName)
+                .setDescription("Muse Switcher update v${info.version}")
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS, fileName)
+                .setMimeType(UpdateCheck.APK_MIME)
+            request.addRequestHeader("User-Agent", "MuseSwitcher-Android")
+            val manager =
+                getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val id = manager.enqueue(request)
+            UpdateCheck.setPendingDownload(this, id, info.version)
+            updateDownloading = true
+            Log.d(UpdateCheck.TAG,
+                "decision=update-download-started version=${info.version}")
+            toast("Downloading update v${info.version}\u2026")
+            if (screen == Screen.Dashboard) show(Screen.Dashboard)
+        } catch (e: Exception) {
+            updateDownloading = false
+            toast("Update download could not start \u2014 opening the release page.")
+            openReleasePage(info)
+        }
+    }
+
+    private fun registerUpdateReceiver() {
+        if (updateReceiverRegistered) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val id = intent?.getLongExtra(
+                    DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: -1L
+                if (id != -1L) handleUpdateDownloadFinished(id)
+            }
+        }
+        updateReceiver = receiver
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                // DownloadManager broadcasts from the system process,
+                // so the receiver must be exported on Android 13+.
+                // A spoofed broadcast gains nothing: the handler only
+                // trusts DownloadManager's own status query and the
+                // pending id this app recorded.
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            updateReceiverRegistered = true
+        } catch (e: Exception) {
+            // Registration refused: handleUpdateResume still notices
+            // the finished download when the user returns to the app.
+            updateReceiver = null
+            updateReceiverRegistered = false
+        }
+    }
+
+    private fun downloadStatus(id: Long): Int? = try {
+        val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val cursor: Cursor? = manager.query(
+            DownloadManager.Query().setFilterById(id))
+        cursor?.use {
+            if (it.moveToFirst()) {
+                it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            } else {
+                null
+            }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun handleUpdateDownloadFinished(id: Long) {
+        if (id != UpdateCheck.pendingDownloadId(this)) return
+        if (!activityResumed) {
+            // Finished while the user is in another app: do not pop
+            // the installer (or a dialog/browser) from the
+            // background. The pending id stays recorded and
+            // handleUpdateResume offers the installer on return.
+            // A failed download is forgotten and the banner's
+            // Update button retries; anything still running (only
+            // reachable via a spoofed broadcast) is left alone.
+            val status = downloadStatus(id)
+            if (status == DownloadManager.STATUS_FAILED || status == null) {
+                UpdateCheck.clearPendingDownload(this)
+                updateDownloading = false
+            } else if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                updateDownloading = false
+            }
+            return
+        }
+        when (downloadStatus(id)) {
+            DownloadManager.STATUS_SUCCESSFUL -> {
+                updateDownloading = false
+                val info = updateInfo
+                if (info != null) {
+                    tryInstallDownloaded(id, info)
+                } else {
+                    // Banner state is gone (dismissed or already
+                    // updated): do not offer an installer for it.
+                    UpdateCheck.clearPendingDownload(this)
+                }
+            }
+            DownloadManager.STATUS_PENDING,
+            DownloadManager.STATUS_RUNNING,
+            DownloadManager.STATUS_PAUSED -> updateDownloading = true
+            else -> {
+                // FAILED, or the download vanished (removed in the
+                // Downloads app): fall back to the release page.
+                UpdateCheck.clearPendingDownload(this)
+                updateDownloading = false
+                toast("Update download failed \u2014 opening the release page.")
+                if (screen == Screen.Dashboard) show(Screen.Dashboard)
+                updateInfo?.let { openReleasePage(it) }
+            }
+        }
+    }
+
+    private fun tryInstallDownloaded(id: Long, info: UpdateInfo) {
+        if (!canInstallPackages()) {
+            // Keep the pending download: granting the permission and
+            // coming back installs this file, no re-download.
+            requestInstallPermission(info, afterDownload = true)
+            return
+        }
+        val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val uri = try {
+            manager.getUriForDownloadedFile(id)
+        } catch (e: Exception) {
+            null
+        }
+        // Claim before opening anything, so the receiver and the
+        // on-resume recovery cannot both open the installer, and so
+        // cancelling the installer does not re-offer it on resume.
+        if (!UpdateCheck.claimPendingDownload(this, id)) return
+        updateDownloading = false
+        if (screen == Screen.Dashboard) show(Screen.Dashboard)
+        if (uri == null) {
+            toast("Downloaded update could not be opened \u2014 opening the release page.")
+            openReleasePage(info)
+            return
+        }
+        try {
+            // content:// URI from DownloadManager plus the read grant
+            // is what the package installer needs on modern Android;
+            // installing over this copy keeps accounts and settings
+            // (same applicationId, same release signing key).
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, UpdateCheck.APK_MIME)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            Log.d(UpdateCheck.TAG,
+                "decision=update-install-opened version=${info.version}")
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("Could not open the installer \u2014 opening the release page.")
+            openReleasePage(info)
+        }
+    }
+
+    /**
+     * Returning to the app: continue an update that was waiting on
+     * the install permission, or notice a download that finished
+     * while the app was closed (the receiver dies with the process,
+     * the pending download id in preferences does not).
+     */
+    private fun handleUpdateResume() {
+        if (awaitingInstallPermission) {
+            awaitingInstallPermission = false
+            val next = updateAfterPermission
+            updateAfterPermission = null
+            if (canInstallPackages()) {
+                if (next != null) {
+                    startUpdateDownload(next)
+                    return
+                }
+                val pendingId = UpdateCheck.pendingDownloadId(this)
+                val info = updateInfo
+                if (pendingId != -1L && info != null &&
+                    downloadStatus(pendingId) == DownloadManager.STATUS_SUCCESSFUL
+                ) {
+                    tryInstallDownloaded(pendingId, info)
+                    return
+                }
+            } else {
+                toast("Install permission not granted yet. Tap Update again when ready.")
+                return
+            }
+        }
+        val pendingId = UpdateCheck.pendingDownloadId(this)
+        if (pendingId == -1L) return
+        when (downloadStatus(pendingId)) {
+            DownloadManager.STATUS_SUCCESSFUL -> {
+                updateDownloading = false
+                val info = updateInfo
+                if (info != null) tryInstallDownloaded(pendingId, info)
+                else UpdateCheck.clearPendingDownload(this)
+            }
+            DownloadManager.STATUS_PENDING,
+            DownloadManager.STATUS_RUNNING,
+            DownloadManager.STATUS_PAUSED -> {
+                registerUpdateReceiver()
+                updateDownloading = true
+            }
+            else -> {
+                UpdateCheck.clearPendingDownload(this)
+                updateDownloading = false
+            }
+        }
+    }
+
+    private fun openReleasePage(info: UpdateInfo) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl)))
+        } catch (e: Exception) {
+            toast("No browser found. Release page: ${info.releaseUrl}")
+        }
     }
 
     private fun toggleBackgroundAutoApprove() {
@@ -734,6 +1270,7 @@ class MainActivity : Activity() {
         val acc = store.account(id) ?: return dashboardScreen()
         acc.lastOpenedAt = System.currentTimeMillis(); store.saveAccounts()
         val view = webViews.webView(acc)
+        try { view.onResume() } catch (e: Exception) { }
         (view.parent as? ViewGroup)?.removeView(view)
 
         val bar = LinearLayout(this).apply {
@@ -967,11 +1504,13 @@ class MainActivity : Activity() {
             inner.addView(ui.spacer(8))
             if (acc.autoApprove) {
                 inner.addView(ui.spacer(8))
-                inner.addView(ui.label("🛡 Auto-approve ON", 13f, ui.warn, true))
+                inner.addView(ui.label(
+                    "🛡 Auto-approve ${acc.autoApproveModeLabel}", 13f, ui.warn, true))
             }
             inner.addView(ui.spacer(8))
             inner.addView(ui.button(
-                if (acc.autoApprove) "Turn off auto-approve" else "Turn on auto-approve…"
+                if (acc.autoApprove) "Auto-approve ${acc.autoApproveModeLabel} — change…"
+                else "Turn on auto-approve…"
             ) { toggleAutoApprove(acc) }, ui.lp(ui.match))
             inner.addView(ui.spacer(8))
             val r2 = ui.row()
@@ -993,29 +1532,49 @@ class MainActivity : Activity() {
     }
 
     private fun toggleAutoApprove(acc: MuseAccount) {
-        if (acc.autoApprove) {
-            acc.autoApprove = false
-            store.saveAccounts()
-            webViews.applyAutoApprove(acc.id, false)
-            toast("Auto-approve off for ${acc.name}. Approvals wait for you again.")
-            show(Screen.Manage)
-            return
+        val items = if (acc.autoApprove) {
+            arrayOf("Filtered — danger cards stay manual",
+                "Full — allow everything", "Turn off")
+        } else {
+            arrayOf("Filtered — danger cards stay manual",
+                "Full — allow everything")
         }
-        confirm(
-            "Turn on auto-approve for ${acc.name}?",
-            "One-time tool “Allow” buttons for this account only will be clicked automatically, " +
-                "without waiting for you. Payment/purchase, sending email or messages to people, " +
-                "deleting data, password/credential/security changes, “Always allow”, and anything " +
-                "ambiguous still stay manual — but detection is text-based and cannot be perfect. " +
-                "Only turn this on for an account where that trade-off is acceptable.",
-            "Turn on"
-        ) {
-            acc.autoApprove = true
-            store.saveAccounts()
-            webViews.applyAutoApprove(acc.id, true)
-            toast("Auto-approve ON for ${acc.name}.")
-            show(Screen.Manage)
-        }
+        AlertDialog.Builder(this)
+            .setTitle("Auto-approve for ${acc.name}?")
+            .setMessage(
+                "Filtered: one-time tool “Allow” buttons for this account are clicked " +
+                "automatically, including publish/post/upload/schedule content. " +
+                "Payment/purchase, sending email or messages to people, cards whose main " +
+                "purpose is deleting, password/credential/security changes, “Always allow”, " +
+                "and anything ambiguous stay manual.\n\n" +
+                "Full: EVERY standard one-time “Allow”/“Approve” card is clicked " +
+                "automatically, whatever the task — including payment, deleting and " +
+                "password cards. Only “Always allow” (permanent permission) is never " +
+                "clicked. Full is dangerous: only choose it for an account where that is " +
+                "really what you want. Detection is text-based and cannot be perfect " +
+                "in either mode.")
+            .setItems(items) { _, which ->
+                when {
+                    acc.autoApprove && which == 2 -> {
+                        acc.autoApprove = false
+                        acc.autoApproveFull = false
+                        store.saveAccounts()
+                        webViews.applyAutoApprove(acc.id, false)
+                        toast("Auto-approve off for ${acc.name}. Approvals wait for you again.")
+                    }
+                    else -> {
+                        acc.autoApprove = true
+                        acc.autoApproveFull = which == 1
+                        store.saveAccounts()
+                        webViews.applyAutoApprove(acc.id, true, acc.autoApproveFull)
+                        toast("Auto-approve ${acc.autoApproveModeLabel} for ${acc.name}.")
+                    }
+                }
+                refreshAutoApproveWatch()
+                show(Screen.Manage)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun moveAccount(index: Int, delta: Int) {

@@ -164,11 +164,15 @@ final class AccountStore: ObservableObject {
     /// the account's live page (if any) so it takes effect immediately;
     /// a page loaded later gets the stored value at document start and
     /// again on navigation finish.
-    func setAutoApprove(id: UUID, enabled: Bool) {
+    func setAutoApprove(id: UUID, enabled: Bool, full: Bool = false) {
         guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
         accounts[index].autoApprove = enabled
+        // Full only ever rides on an explicit ON; turning off clears it
+        // so a later Filtered turn-on can never resurrect Full.
+        accounts[index].autoApproveFull = enabled && full
         save()
-        WebViewManager.shared.applyAutoApprove(accountID: id, enabled: enabled)
+        WebViewManager.shared.applyAutoApprove(
+            accountID: id, enabled: enabled, full: enabled && full)
     }
 
     /// Appends drained page-side clicks to the audit log.

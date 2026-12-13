@@ -86,7 +86,7 @@ export function createDefaultBuiltinPlugins(nowMs = Date.now()): PluginRecord[] 
       name: "Auto-Approve Tool Permissions",
       version: "1.0.0",
       description:
-        "Per-account opt-in (off by default): mark an account in its settings and only that account auto-clicks one-time tool “Allow” buttons. Payment, sending mail/messages, deleting, passwords and anything ambiguous always stay manual. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.",
+        "Per-account opt-in (off by default): choose Filtered or Full in an account's settings and only that account auto-clicks one-time tool “Allow” buttons. Filtered keeps payment, sending mail/messages to people, pure deletes, passwords and anything ambiguous manual; Full allows every standard one-time Allow card. “Always allow” is never clicked in either mode. This plugin toggle does not enable it; it only carries the cooldown / extra danger-word config.",
       author: "Muse Switcher",
       builtin: true,
       enabled: false,

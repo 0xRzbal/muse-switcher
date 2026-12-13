@@ -16,6 +16,7 @@ struct DashboardView: View {
 
     @EnvironmentObject private var store: AccountStore
     @ObservedObject private var quota = QuotaService.shared
+    @ObservedObject private var updateChecker = UpdateChecker.shared
     @State private var showImporter = false
     @State private var activeSheet: DashboardSheet?
     @State private var alertMessage: String?
@@ -30,6 +31,9 @@ struct DashboardView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if let update = updateChecker.availableUpdate {
+                    updateBanner(update)
+                }
                 if store.accounts.isEmpty {
                     emptyState
                 } else {
@@ -58,6 +62,11 @@ struct DashboardView: View {
         }
         .refreshable {
             refreshLiveAccounts()
+        }
+        .onAppear {
+            // At most one GitHub check per day; the checker itself
+            // enforces that, so appearing again is a no-op.
+            updateChecker.checkIfDue()
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
             importBackup(result: result)
@@ -95,10 +104,14 @@ struct DashboardView: View {
         } message: {
             Text("The account, its saved session cookies and its quota are removed from this iPhone. This cannot be undone.")
         }
-        .confirmationDialog("Turn on auto-approve?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
+        .confirmationDialog("Auto-approve for \(pendingAutoApprove?.name ?? "account")?", isPresented: $showAutoApproveConfirmation, titleVisibility: .visible) {
             if let account = pendingAutoApprove {
-                Button("Turn on for \(account.name)") {
-                    store.setAutoApprove(id: account.id, enabled: true)
+                Button("Filtered — danger cards stay manual") {
+                    store.setAutoApprove(id: account.id, enabled: true, full: false)
+                    pendingAutoApprove = nil
+                }
+                Button("Full — allow everything", role: .destructive) {
+                    store.setAutoApprove(id: account.id, enabled: true, full: true)
                     pendingAutoApprove = nil
                 }
             }
@@ -106,8 +119,53 @@ struct DashboardView: View {
                 pendingAutoApprove = nil
             }
         } message: {
-            Text("One-time tool “Allow” buttons for this account only will be clicked automatically, without waiting for you. Payment/purchase, sending email or messages to people, deleting data, password/credential/security changes, “Always allow”, and anything ambiguous still stay manual — but detection is text-based and cannot be perfect. Only turn this on for an account where that trade-off is acceptable.")
+            Text("Filtered: one-time tool “Allow” buttons for this account are clicked automatically, including publish/post/upload/schedule content. Payment/purchase, sending email or messages to people, cards whose main purpose is deleting, password/credential/security changes, “Always allow”, and anything ambiguous stay manual.\n\nFull: EVERY standard one-time “Allow”/“Approve” card is clicked automatically, whatever the task — including payment, deleting and password cards. Only “Always allow” (permanent permission) is never clicked. Full is dangerous: only choose it for an account where that is really what you want. Detection is text-based and cannot be perfect in either mode.")
         }
+    }
+
+    // MARK: - Update banner
+
+    /// Shown only when the latest GitHub release is newer than this
+    /// build and that version was not dismissed with Later. iOS cannot
+    /// install the update itself, so Update just opens the release page
+    /// in Safari and the card says plainly how installing works.
+    private func updateBanner(_ update: UpdateChecker.AvailableUpdate) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(AppTheme.heroGradient))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Update v\(update.version) available")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("You have v\(updateChecker.currentVersion ?? "—"). On iOS the new version still installs via Sideloadly, AltStore or Xcode.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 8)
+            }
+            HStack(spacing: 12) {
+                Spacer(minLength: 8)
+                Button("Later") {
+                    updateChecker.dismissAvailableUpdate()
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint("Hides this update until a newer version is released")
+                Button("Update") {
+                    UIApplication.shared.open(update.releaseURL)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityHint("Opens the v\(update.version) release page in Safari")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appCard()
     }
 
     // MARK: - Summary
@@ -354,7 +412,7 @@ struct DashboardView: View {
                 }
 
                 if account.autoApprove {
-                    Label("Auto-approve ON — tool Allow buttons are clicked automatically", systemImage: "checkmark.shield.fill")
+                    Label("Auto-approve \(account.autoApproveModeLabel) — tool Allow buttons are clicked automatically", systemImage: "checkmark.shield.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.orange)
                 }
@@ -393,7 +451,13 @@ struct DashboardView: View {
                 Button {
                     store.setAutoApprove(id: account.id, enabled: false)
                 } label: {
-                    Label("Turn off auto-approve", systemImage: "checkmark.shield")
+                    Label("Turn off auto-approve (\(account.autoApproveModeLabel))", systemImage: "checkmark.shield")
+                }
+                Button {
+                    pendingAutoApprove = account
+                    showAutoApproveConfirmation = true
+                } label: {
+                    Label("Change auto-approve mode…", systemImage: "checkmark.shield")
                 }
             } else {
                 Button {
@@ -506,7 +570,7 @@ struct DashboardView: View {
             Text("Auto-approve")
                 .font(.title3.weight(.bold))
             VStack(alignment: .leading, spacing: 8) {
-                Text("Off by default, per account. Long-press an account card to turn it on for that account only. Only exact one-time “Allow”/“Approve” buttons on standard tool-approval cards are clicked; payment, sending email/messages, deleting, passwords/security, “Always allow” and anything ambiguous always stay manual. The setting is local to this iPhone and is not included in cookie backups.")
+                Text("Off by default, per account (long-press an account card): Filtered clicks one-time “Allow” buttons but keeps payment, sending email/messages to people, delete-purpose, password/security and “Always allow” cards manual — publish/post/upload/schedule content is allowed. Full clicks every standard one-time “Allow”/“Approve” card whatever the task, payment/delete/password included; only “Always allow” is never clicked. While the app is in front, up to 4 auto-approve accounts are watched in hidden pages (rotating every 60 seconds when more are on), so you do not need to open each chat. The setting is local to this iPhone and is not included in cookie backups.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Divider()
@@ -514,7 +578,7 @@ struct DashboardView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Keep screen awake for auto-approve")
                             .font(.subheadline.weight(.semibold))
-                        Text("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. Keep the app open on the account's chat. Uses more battery.")
+                        Text("iOS cannot run auto-approve in the background. With this on, the screen will not dim or lock while Muse Switcher is in front, so approvals keep being clicked while you are away. You can leave the app on the dashboard — auto-approve accounts are watched in hidden pages. Uses more battery.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -944,7 +1008,7 @@ struct ManageAccountsView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             if account.autoApprove {
-                Text("Auto-approve ON")
+                Text("Auto-approve \(account.autoApproveModeLabel)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.orange)
             }
@@ -1444,5 +1508,190 @@ struct ProxySettingsView: View {
             testMessage = message
             isTesting = false
         }
+    }
+}
+
+// MARK: - Update check
+
+/// Checks GitHub for a newer Muse Switcher release, at most once a day.
+///
+/// Deliberately lives in this file instead of its own UpdateCheck.swift:
+/// the Xcode project lists every Swift file explicitly, so a new file
+/// would mean shipping a regenerated project.pbxproj, which resets the
+/// signing Team selected in Xcode (and the marketing version). Keeping
+/// the checker here means the update arrives as a plain file overlay.
+///
+/// Privacy: one unauthenticated GET to the public GitHub releases API
+/// on an ephemeral URLSession with no cookie or credential storage. It
+/// never touches any account's WKWebsiteDataStore, cookies or proxy, so
+/// no account session can leak into the request and the check cannot
+/// be routed through (or fail because of) an account proxy. Any
+/// failure — offline, rate-limited, malformed response — is silent:
+/// the dashboard simply shows no banner.
+///
+/// The last release found is cached, so the banner survives relaunches
+/// between the daily checks. Later dismisses that one version for
+/// good; the next newer version shows again.
+@MainActor
+final class UpdateChecker: ObservableObject {
+    static let shared = UpdateChecker()
+
+    struct AvailableUpdate: Equatable {
+        /// Normalized version without the leading "v", e.g. "1.7.7".
+        let version: String
+        let releaseURL: URL
+    }
+
+    /// Non-nil only when a newer, non-dismissed release is known.
+    @Published private(set) var availableUpdate: AvailableUpdate?
+
+    private var isChecking = false
+    private let defaults = UserDefaults.standard
+
+    private enum Keys {
+        static let lastCheckAt = "updateCheck.lastCheckAt"
+        static let cachedVersion = "updateCheck.cachedVersion"
+        static let cachedReleaseURL = "updateCheck.cachedReleaseURL"
+        static let dismissedVersion = "updateCheck.dismissedVersion"
+    }
+
+    private init() {
+        // Re-show the release found by a previous check right away;
+        // it is re-validated against this build's version and the
+        // dismissed version, so updating the app or tapping Later
+        // makes a stale cache disappear on its own.
+        if let version = defaults.string(forKey: Keys.cachedVersion),
+           let urlString = defaults.string(forKey: Keys.cachedReleaseURL),
+           let url = URL(string: urlString), Self.isReleasePageURL(url) {
+            availableUpdate = Self.visibleUpdate(version: version, releaseURL: url, defaults: defaults)
+        }
+    }
+
+    /// This build's version, e.g. "1.7.6".
+    var currentVersion: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+
+    /// Starts a check if the last attempt was at least a day ago.
+    /// Safe to call on every dashboard appearance.
+    func checkIfDue() {
+        guard !isChecking else { return }
+        if let lastCheck = defaults.object(forKey: Keys.lastCheckAt) as? Date {
+            let elapsed = Date().timeIntervalSince(lastCheck)
+            // A last-check time in the future (clock moved backwards)
+            // counts as due instead of blocking checks until it passes.
+            if elapsed >= 0 && elapsed < 24 * 60 * 60 { return }
+        }
+        isChecking = true
+        // Unstructured task on purpose: navigating into an account
+        // must not cancel the one daily check halfway through.
+        Task { await performCheck() }
+    }
+
+    /// Later: hide this version permanently. A newer release still shows.
+    func dismissAvailableUpdate() {
+        guard let update = availableUpdate else { return }
+        defaults.set(update.version, forKey: Keys.dismissedVersion)
+        availableUpdate = nil
+    }
+
+    private func performCheck() async {
+        defer { isChecking = false }
+        // Stamp the attempt before requesting, so even a failed check
+        // counts against the once-a-day budget and a broken network
+        // can never turn dashboard appearances into request spam.
+        defaults.set(Date(), forKey: Keys.lastCheckAt)
+
+        guard let apiURL = URL(string: "https://api.github.com/repos/fallahibagaskara/muse-switcher/releases/latest") else { return }
+        var request = URLRequest(url: apiURL)
+        request.timeoutInterval = 15
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Muse-Switcher-iOS", forHTTPHeaderField: "User-Agent")
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        struct Release: Decodable {
+            let tag_name: String
+            let html_url: String
+            let draft: Bool?
+            let prerelease: Bool?
+        }
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            let release = try JSONDecoder().decode(Release.self, from: data)
+            // /releases/latest already skips drafts and prereleases;
+            // guard anyway so a prerelease can never prompt an update.
+            guard release.draft != true, release.prerelease != true,
+                  let parsed = Self.parseVersion(release.tag_name),
+                  let releaseURL = URL(string: release.html_url),
+                  Self.isReleasePageURL(releaseURL) else { return }
+            let version = parsed.map { String($0) }.joined(separator: ".")
+            defaults.set(version, forKey: Keys.cachedVersion)
+            defaults.set(releaseURL.absoluteString, forKey: Keys.cachedReleaseURL)
+            availableUpdate = Self.visibleUpdate(version: version, releaseURL: releaseURL, defaults: defaults)
+        } catch {
+            // Silent by design: no banner change, no error UI. A
+            // previously cached banner (if any) stays as it was.
+            return
+        }
+    }
+
+    /// The update to show, or nil when it is not newer than this build
+    /// or its version was dismissed with Later.
+    private static func visibleUpdate(version: String, releaseURL: URL, defaults: UserDefaults) -> AvailableUpdate? {
+        guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              isNewer(version, than: current),
+              defaults.string(forKey: Keys.dismissedVersion) != version else { return nil }
+        return AvailableUpdate(version: version, releaseURL: releaseURL)
+    }
+
+    /// Only ever open a github.com release page in Safari, whatever
+    /// the API (or a tampered cache) claims.
+    private static func isReleasePageURL(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host == "github.com"
+    }
+
+    /// Strict "vX.Y.Z" parsing: optional leading v, then dot-separated
+    /// plain numbers only. Anything else ("v1.7.6-beta", "release-9",
+    /// "") returns nil and is ignored rather than guessed at.
+    static func parseVersion(_ raw: String) -> [Int]? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("v") || text.hasPrefix("V") {
+            text = String(text.dropFirst())
+        }
+        guard !text.isEmpty else { return nil }
+        var parts: [Int] = []
+        for component in text.split(separator: ".", omittingEmptySubsequences: false) {
+            guard !component.isEmpty,
+                  component.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(component) else { return nil }
+            parts.append(value)
+        }
+        return parts.isEmpty ? nil : parts
+    }
+
+    /// Numeric component-wise comparison, so 1.7.10 > 1.7.9 and
+    /// 1.7 == 1.7.0. Unparseable input is never "newer".
+    static func isNewer(_ candidate: String, than current: String) -> Bool {
+        guard let candidateParts = parseVersion(candidate),
+              let currentParts = parseVersion(current) else { return false }
+        for index in 0..<max(candidateParts.count, currentParts.count) {
+            let candidateValue = index < candidateParts.count ? candidateParts[index] : 0
+            let currentValue = index < currentParts.count ? currentParts[index] : 0
+            if candidateValue != currentValue {
+                return candidateValue > currentValue
+            }
+        }
+        return false
     }
 }

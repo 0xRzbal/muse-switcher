@@ -530,10 +530,31 @@ class WebViewManager(
     fun existing(accountId: String): WebView? = webViews[accountId]
     fun liveIds(): List<String> = webViews.keys.toList()
 
-    /** Flips the auto-approve flag in the account's live page. */
-    fun applyAutoApprove(accountId: String, enabled: Boolean) {
+    /** Flips the auto-approve mode flags in the account's live page. */
+    fun applyAutoApprove(accountId: String, enabled: Boolean, full: Boolean = false) {
         webViews[accountId]?.evaluateJavascript(
-            "window.__museAutoApprove = ${if (enabled) "true" else "false"};", null)
+            "window.__museAutoApprove = ${if (enabled) "true" else "false"};" +
+            "window.__museAutoApproveFull = " +
+            "${if (enabled && full) "true" else "false"};", null)
+    }
+
+    /**
+     * One native watcher tick: re-assert the stored mode, tell the
+     * page whether the user is looking at it (only a hidden watcher
+     * page may open the Approvals panel itself), and scan now — JS
+     * timers in a detached/hidden WebView can be throttled. Never
+     * navigates or reloads the page.
+     */
+    fun scanAutoApprove(accountId: String, hidden: Boolean) {
+        val account = store.account(accountId) ?: return
+        if (!account.autoApprove) return
+        webViews[accountId]?.evaluateJavascript(
+            "window.__museAutoApprove = true;" +
+            "window.__museAutoApproveFull = " +
+            "${if (account.autoApproveFull) "true" else "false"};" +
+            "window.__museAutoApproveHidden = ${if (hidden) "true" else "false"};" +
+            "if (typeof window.__museScanAutoApprove === 'function')" +
+            " window.__museScanAutoApprove();", null)
     }
 
     /**
@@ -671,10 +692,11 @@ class WebViewManager(
             // flips the flag live (applyAutoApprove) and every page finish
             // re-applies the stored value, so a stale baked-in value can
             // never outlive a toggle.
-            val autoApproveOn = !isPopup &&
-                (store.account(accountId)?.autoApprove ?: false)
+            val aaAccount = store.account(accountId)
+            val autoApproveOn = !isPopup && (aaAccount?.autoApprove ?: false)
             WebViewCompat.addDocumentStartJavaScript(
-                view, scripts.autoApprove(autoApproveOn),
+                view, scripts.autoApprove(autoApproveOn,
+                    aaAccount?.autoApproveFull ?: false),
                 setOf("https://muse.ai", "https://*.muse.ai")
             )
             // Blob capture BEFORE any page script can create a download
@@ -1706,12 +1728,16 @@ class WebViewManager(
                 // The quota runtime's fetch hook may miss early traffic, so
                 // quota can stay blank there — degraded, never invented.
                 view.evaluateJavascript(scripts.quota, null)
+                val aa = store.account(accountId)
                 view.evaluateJavascript(
-                    scripts.autoApprove(store.account(accountId)?.autoApprove ?: false), null)
+                    scripts.autoApprove(aa?.autoApprove ?: false,
+                        aa?.autoApproveFull ?: false), null)
             }
             // Re-apply the stored opt-in (document-start may carry a value
             // baked in before a toggle) and collect queued clicks.
-            applyAutoApprove(accountId, store.account(accountId)?.autoApprove ?: false)
+            val aaNow = store.account(accountId)
+            applyAutoApprove(accountId, aaNow?.autoApprove ?: false,
+                aaNow?.autoApproveFull ?: false)
             drainAutoApproveLog(accountId)
             scope.launch {
                 delay(2000)

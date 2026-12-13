@@ -64,8 +64,10 @@ export interface MuseAccountRecord {
   lastSyncedAtMs: number | null;
   pinned?: boolean;
   tags?: string[];
-  /** Per-account auto-approve opt-in, default off. Local only. */
+  /** Per-account auto-approve opt-in, default off. Local only.
+   * Boolean mirror of autoApproveMode; legacy ON means "filtered". */
   autoApprove?: boolean;
+  autoApproveMode?: "off" | "filtered" | "full";
 }
 
 export interface AutoApproveLogEntry {
@@ -74,6 +76,8 @@ export interface AutoApproveLogEntry {
   alias: string;
   atMs: number;
   label: string;
+  /** Which mode clicked ("filtered" | "full"); absent in old entries. */
+  mode?: string;
 }
 
 export interface QuickPromptRecord {

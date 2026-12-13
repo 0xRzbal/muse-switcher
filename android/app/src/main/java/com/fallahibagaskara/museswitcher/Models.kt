@@ -101,12 +101,23 @@ data class MuseAccount(
      */
     var proxy: AccountProxySettings? = null,
     /**
-     * Per-account auto-approve opt-in (v1.7.6), default OFF. Local to
-     * this device: the plain cookie backup has no such field, so it
-     * never travels with an export/import.
+     * Per-account auto-approve opt-in (v1.7.6), three states: OFF
+     * ([autoApprove] false, the default), Filtered ([autoApprove]
+     * true, [autoApproveFull] false — danger cards stay manual),
+     * Full (both true — every standard one-time Allow/Approve card
+     * is clicked, payment/delete/password included; "Always allow"
+     * still never). An account that was simply ON before modes
+     * existed decodes as Filtered. Local to this device: the plain
+     * cookie backup has neither field, so the mode never travels
+     * with an export/import.
      */
-    var autoApprove: Boolean = false
+    var autoApprove: Boolean = false,
+    var autoApproveFull: Boolean = false
 ) {
+    /** Badge wording for the account card. */
+    val autoApproveModeLabel: String
+        get() = if (!autoApprove) "OFF" else if (autoApproveFull) "Full" else "Filtered"
+
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("id", id); o.put("name", name)
@@ -117,6 +128,7 @@ data class MuseAccount(
         lastOpenedAt?.let { o.put("lastOpenedAt", it) }
         proxy?.let { o.put("proxy", it.toJson()) }
         o.put("autoApprove", autoApprove)
+        o.put("autoApproveFull", autoApproveFull)
         return o
     }
 
@@ -138,7 +150,9 @@ data class MuseAccount(
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                 lastOpenedAt = if (o.has("lastOpenedAt")) o.optLong("lastOpenedAt") else null,
                 proxy = o.optJSONObject("proxy")?.let { AccountProxySettings.fromJson(it) },
-                autoApprove = o.optBoolean("autoApprove", false)
+                autoApprove = o.optBoolean("autoApprove", false),
+                // Absent in older accounts.json: ON meant Filtered.
+                autoApproveFull = o.optBoolean("autoApproveFull", false)
             )
         }
     }
