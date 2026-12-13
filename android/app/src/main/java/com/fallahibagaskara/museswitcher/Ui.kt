@@ -60,11 +60,11 @@ class Ui(val activity: Activity) {
         else -> Color.parseColor("#22C55E")
     }
 
-    /** Extra-tokens bar color scale (violet family, distinct from plan). */
+    /** Extra-tokens bar color scale (sky family, distinct from plan). */
     fun extraColor(remainingPercent: Int): Int = when {
-        remainingPercent <= 10 -> Color.parseColor("#F472B6")
-        remainingPercent <= 30 -> Color.parseColor("#C084FC")
-        else -> Color.parseColor("#8B5CF6")
+        remainingPercent <= 10 -> Color.parseColor("#FB7185")
+        remainingPercent <= 30 -> Color.parseColor("#38BDF8")
+        else -> Color.parseColor("#0EA5E9")
     }
 
     /** "5 min ago", "2 hr ago", "yesterday" — Android mirror of iOS
