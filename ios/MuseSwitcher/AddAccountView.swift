@@ -15,7 +15,7 @@ struct AddAccountView: View {
     @State private var importText = ""
     @State private var showImporter = false
     @State private var activeTutorial: AddAccountTutorial?
-    @State private var proxyURL = 
+    @State private var proxyURL = ""
     @State private var errorMessage: String?
     @State private var showError = false
 
