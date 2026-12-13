@@ -99,6 +99,14 @@ to its authors.
 - **Release safety** — CI builds for every platform, and a release check
   that refuses to ship stale or wrong-version assets.
 
+### New in v1.8.0
+
+- **Manual "Check for updates"** on the iOS and Android dashboard — tap to
+  check right away instead of waiting for the once-a-day automatic check.
+- **Account search** on mobile — filter accounts by name or email.
+- **Tidier mobile dashboard** — account total, updates, group chats,
+  search, swipeable account cards, backup, then auto-approve.
+
 ### New in v1.7.9
 
 - **Merged from upstream v1.7.6–v1.7.9** (desktop, credited to the
