@@ -807,8 +807,17 @@ class MainActivity : Activity() {
                     nameRow.addView(ui.badge("\uD83D\uDEE1 ${acc.autoApproveModeLabel}", true), ui.lp(ui.wrap, start = 6))
                 }
                 names.addView(nameRow)
-                names.addView(ui.mutedLabel(
-                    acc.email ?: if (acc.cookies.isNotEmpty()) "Login" else "Belum login", 12f))
+                val stale = snap != null && System.currentTimeMillis() - snap.checkedAt > 30 * 60_000
+                val subtitle = when {
+                    acc.cookies.isEmpty() -> "Belum login"
+                    snap != null -> listOfNotNull(
+                        snap.planSubtext?.takeIf { it.isNotBlank() },
+                        "dicek " + ui.relativeTime(snap.checkedAt)
+                    ).joinToString(" · ")
+                    else -> acc.email ?: "Login"
+                }
+                names.addView(if (stale) ui.label(subtitle, 12f, 0xFFFF9F0A.toInt())
+                    else ui.mutedLabel(subtitle, 12f))
                 r.addView(names, ui.lp(0, weight = 1f, start = 10))
                 r.addView(ui.mutedLabel(
                     if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f))
@@ -824,7 +833,7 @@ class MainActivity : Activity() {
                     snap.planRemainingPercent?.let { pct ->
                         val lr = ui.row()
                         lr.addView(ui.mutedLabel(snap.planLabel ?: "Free plan", 11f), ui.lp(0, weight = 1f))
-                        lr.addView(ui.label("$pct%", 11f, ui.quotaColor(pct), true))
+                        lr.addView(ui.label("$pct%", 12f, ui.quotaColor(pct), true))
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
                         inner.addView(ui.quotaBar(pct, 7))
@@ -838,19 +847,20 @@ class MainActivity : Activity() {
                         lr.addView(ui.mutedLabel(
                             (snap.extraLabel ?: "Extra") + (tokens?.let { " · $it" } ?: ""), 11f),
                             ui.lp(0, weight = 1f))
-                        lr.addView(ui.label("$pct%", 11f, ui.extraColor(pct), true))
+                        lr.addView(ui.label("$pct%", 12f, ui.extraColor(pct), true))
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
                         inner.addView(ui.quotaBar(pct, 5, ui.extraColor(pct)))
                     }
-                    inner.addView(ui.spacer(6))
-                    val caption = listOfNotNull(
-                        snap.planSubtext?.takeIf { it.isNotBlank() },
-                        "dicek " + ui.relativeTime(snap.checkedAt)
-                    ).joinToString(" · ")
-                    inner.addView(ui.mutedLabel(caption, 11f))
+
                 }
-                val card = ui.compactCard(inner) { show(Screen.Account(acc.id)) }
+                val striped = ui.row()
+                val stripe = View(this)
+                stripe.background = ui.rounded(
+                    try { android.graphics.Color.parseColor(acc.colorHex) } catch (e: Exception) { ui.accent }, 3)
+                striped.addView(stripe, ui.lp(ui.dp(4), ui.match))
+                striped.addView(inner, ui.lp(0, weight = 1f, start = 10))
+                val card = ui.compactCard(striped) { show(Screen.Account(acc.id)) }
                 card.contentDescription = acc.name
                 col.addView(card)
                 col.addView(ui.spacer(8))

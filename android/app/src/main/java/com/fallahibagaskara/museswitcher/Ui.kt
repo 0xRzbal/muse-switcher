@@ -285,14 +285,27 @@ class Ui(val activity: Activity) {
      *  like iOS (green > 30, orange > 10, red below). */
     fun quotaBar(remainingPercent: Int, heightDp: Int = 8, colorOverride: Int? = null): View = object : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var shown = 0f
+        private var animator: android.animation.ValueAnimator? = null
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            animator?.cancel()
+            animator = android.animation.ValueAnimator.ofFloat(0f, remainingPercent.coerceIn(0, 100).toFloat()).apply {
+                duration = 650
+                interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener { shown = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+        override fun onDetachedFromWindow() { animator?.cancel(); super.onDetachedFromWindow() }
         override fun onDraw(canvas: Canvas) {
             val r = height / 2f
             paint.color = line
             canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
+            if (shown <= 0f) return
             val pct = remainingPercent.coerceIn(0, 100)
-            if (pct == 0) return
             paint.color = colorOverride ?: quotaColor(pct)
-            val w = maxOf(height.toFloat(), width * pct / 100f)
+            val w = maxOf(height.toFloat(), width * shown / 100f)
             canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
         }
     }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(heightDp)) }
