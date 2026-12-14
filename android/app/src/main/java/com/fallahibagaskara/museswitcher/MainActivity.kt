@@ -724,6 +724,7 @@ class MainActivity : Activity() {
     }
 
     private var lastNavGrup: Boolean? = null
+    private var lastNavTapAt: Long = 0
 
     /** rzbal fork bottom navigation: floating Chat / Grup pill with a
      *  sliding gradient indicator, icons, and a running dot on Grup. */
@@ -755,6 +756,12 @@ class MainActivity : Activity() {
                 setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12))
                 isClickable = true
                 setOnClickListener {
+                    // Active tab is inert; rapid repeat taps are swallowed
+                    // so the screen never rebuilds mid-transition.
+                    if (active) return@setOnClickListener
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastNavTapAt < 350) return@setOnClickListener
+                    lastNavTapAt = now
                     animate().scaleX(0.96f).scaleY(0.96f).setDuration(70)
                         .withEndAction { animate().scaleX(1f).scaleY(1f).setDuration(120).start() }.start()
                     show(target)
