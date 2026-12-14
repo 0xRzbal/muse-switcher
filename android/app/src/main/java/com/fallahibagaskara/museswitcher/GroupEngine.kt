@@ -663,8 +663,11 @@ class GroupEngine(
         val deadline = System.currentTimeMillis() + POLL_DEADLINE_MS
         var silent = 0
         var lastRealText = ""
+        var lastChangeAt = System.currentTimeMillis()
         while (System.currentTimeMillis() < deadline) {
-            delay(1200)
+            // Adaptive cadence: snappy while text streams, lazy while
+            // the page is quiet (11 members polling = real CPU).
+            delay(if (System.currentTimeMillis() - lastChangeAt < 4000) 800 else 1600)
             if (!alive(id)) return Outcome.Cancelled
             val result = view.evalJson(pollJs)
             if (result == null) {
@@ -690,6 +693,7 @@ class GroupEngine(
                         ) { progressByMessage[messageId] = text; onUpdate() }
                     } else if (text.isNotEmpty() && text != lastRealText) {
                         lastRealText = text
+                        lastChangeAt = System.currentTimeMillis()
                         progressByMessage.remove(messageId)
                         updateMessage(id, groupId, messageId, false) { it.content = text }
                     }
