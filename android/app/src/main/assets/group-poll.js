@@ -482,12 +482,13 @@
       if (ackHold && stableFast < 240000 && elapsedFast < 600000) {
         return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
       }
-      if (!ackHold && stableFast >= 5000) {
+      const fastDoneMs = job.followupSeen ? 3000 : 5000;
+      if (!ackHold && stableFast >= fastDoneMs) {
         if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
         delete window.__museGroupJobs[jobId];
         return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
       }
-      if (stableFast < 5000) {
+      if (stableFast < fastDoneMs) {
         return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
       }
     }
@@ -678,7 +679,7 @@
         (job.lastText.length < 24 && !/[。！？.!?]$/.test(job.lastText))
         || /(?:[:：\-—*•]|^(?:#{1,6}\s+|\d+[.、]\s*)[^\n。！？.!?]{1,28})$/.test(lastLine);
       const neededStableMs = isAsyncAgent
-        ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 4000 : 3000))
+        ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 4000 : (job.followupSeen ? 1800 : 3000)))
         : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
       const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
       const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
@@ -691,8 +692,8 @@
         || (!isGenerating && stableMs >= quietFallbackMs)
         || (!domGenerating && !recentDomMut && stableMs >= noDomFallbackMs)
         || stableMs >= hardStableCapMs
-        || (job.followupSeen && ipAgeMs >= 15000 && !isGenerating)
-        || (job.followupSeen && variantAgeMs >= 25000)
+        || (job.followupSeen && ipAgeMs >= 6000 && !isGenerating && !domGenerating)
+        || (job.followupSeen && variantAgeMs >= 12000)
       ) {
         cleanupJob();
         return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
