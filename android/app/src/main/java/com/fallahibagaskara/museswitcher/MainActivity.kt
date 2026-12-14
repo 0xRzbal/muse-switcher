@@ -2520,7 +2520,7 @@ class MainActivity : Activity() {
         }
         col.addView(chipScroll)
 
-        val composer = ui.input("Pesan…  @all, @nama, atau @Muse", multiline = true, minLines = 1)
+        val composer = ui.input("Pesan…  @all atau @nama", multiline = true, minLines = 1)
         composer.background = ui.rounded(ui.card, 20, ui.line)
         composer.maxLines = 4
         composer.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
