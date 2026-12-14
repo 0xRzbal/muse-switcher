@@ -428,6 +428,22 @@
 
     const sentIntoDom = Boolean(userTurnBox) || userIdx >= 0 || hasNewUserTurn || allNodes.length > (job.baselineCount || 0);
     const stillUnsent = !sentIntoDom && composerVal.length >= Math.min(20, promptNorm.length) && composerVal === promptNorm;
+    // rzbal: if the first send click missed (busy page, focus race),
+    // re-trigger send instead of sitting on an unsent composer.
+    if (stillUnsent && (Date.now() - job.startedAt) > 6000) {
+      job.resendTries = job.resendTries || 0;
+      if (job.resendTries < 2 && (Date.now() - (job.lastResendAt || 0)) > 8000) {
+        job.resendTries++;
+        job.lastResendAt = Date.now();
+        try {
+          const sb = sendBtns.find((b) => isInteractiveBtn(b));
+          if (sb) sb.click();
+          else if (activeComposer) {
+            activeComposer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+          }
+        } catch (_) {}
+      }
+    }
 
     const now = Date.now();
     const isAsyncAgent = Boolean(adapter.asyncAgent);

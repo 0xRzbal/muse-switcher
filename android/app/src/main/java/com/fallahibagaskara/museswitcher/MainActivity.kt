@@ -2744,16 +2744,16 @@ class MainActivity : Activity() {
         val existing = groupId?.let { store.group(it) }
         val group = existing ?: GroupChatGroup()
         val col = ui.column()
-        col.addView(header(if (existing == null) "New group" else "Group settings") {
+        col.addView(header(if (existing == null) "Grup baru" else "Pengaturan grup") {
             if (existing != null) show(Screen.Thread(group.id)) else show(Screen.Groups)
         })
         col.addView(ui.spacer(14))
-        val nameInput = ui.input("Group name", group.name)
+        val nameInput = ui.input("Nama grup", group.name)
         col.addView(nameInput)
         col.addView(ui.spacer(18))
-        col.addView(ui.label("Workflow", 16f, ui.text, true))
+        col.addView(ui.label("Mode kerja", 16f, ui.text, true))
         col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel("Parallel: everyone answers the same prompt. Review: draft, cross-review, final synthesis. A2A relay: members can hand off to each other by @mention."))
+        col.addView(ui.mutedLabel("Parallel: semua menjawab prompt yang sama. Review: satu draf, yang lain meninjau, lalu sintesis akhir. A2A relay: anggota bisa oper tugas ke anggota lain lewat @mention."))
         col.addView(ui.spacer(8))
         var mode = group.workflowMode
         val modeRow = ui.row()
@@ -2771,7 +2771,7 @@ class MainActivity : Activity() {
         val hopRow = ui.row()
         fun drawHops() {
             hopRow.removeAllViews()
-            hopRow.addView(ui.mutedLabel("A2A hops:  "), ui.lp(ui.wrap))
+            hopRow.addView(ui.mutedLabel("Estafet A2A maks:  "), ui.lp(ui.wrap))
             for (h in 1..3) {
                 hopRow.addView(ui.chip(h.toString(), hops == h) { hops = h; drawHops() },
                     ui.lp(ui.wrap, end = 6))
@@ -2781,14 +2781,14 @@ class MainActivity : Activity() {
         col.addView(hopRow)
 
         col.addView(ui.spacer(18))
-        col.addView(ui.label("Members", 16f, ui.text, true))
-        col.addView(ui.mutedLabel("No upper limit — but every member is a full desktop muse.ai, run in waves of ${GroupEngine.MAX_CONCURRENT}, and every account spends its own quota. Two to five is the sweet spot on a phone.", 12f))
+        col.addView(ui.label("Anggota", 16f, ui.text, true))
+        col.addView(ui.mutedLabel("Maks ${GroupEngine.MAX_CONCURRENT} anggota jalan bersamaan; tiap akun memakai kuotanya sendiri.", 12f))
         col.addView(ui.spacer(8))
         val memberBoxes = mutableListOf<Triple<MuseAccount, android.widget.CheckBox, EditText>>()
         for (acc in store.accounts) {
             val member = group.members.firstOrNull { it.accountId == acc.id }
             val box = ui.check(acc.name, member != null)
-            val role = ui.input("Role (optional, e.g. skeptical reviewer)", member?.role ?: "")
+            val role = ui.input("Peran (opsional)", member?.role ?: "")
             col.addView(box)
             col.addView(role)
             col.addView(ui.spacer(8))
@@ -2796,16 +2796,16 @@ class MainActivity : Activity() {
         }
 
         col.addView(ui.spacer(10))
-        col.addView(ui.label("Shared context", 16f, ui.text, true))
-        col.addView(ui.mutedLabel("Sent with a member's first turn (and again when it changes). Up to 8000 characters.", 12f))
+        col.addView(ui.label("Konteks bersama", 16f, ui.text, true))
+        col.addView(ui.mutedLabel("Dikirim ke tiap anggota di giliran pertamanya. Maks 8000 karakter.", 12f))
         col.addView(ui.spacer(8))
-        val contextInput = ui.input("What this group should know…", group.sharedContext,
+        val contextInput = ui.input("Hal yang perlu diketahui grup ini…", group.sharedContext,
             multiline = true, minLines = 4)
         col.addView(contextInput)
 
         col.addView(ui.spacer(18))
-        col.addView(ui.label("Skills (this group)", 16f, ui.text, true))
-        col.addView(ui.mutedLabel("Manual snippets shared with the group, like iOS — there is no skill library on the phone yet.", 12f))
+        col.addView(ui.label("Skill grup", 16f, ui.text, true))
+        col.addView(ui.mutedLabel("Teks instruksi yang dibagikan ke semua anggota grup.", 12f))
         col.addView(ui.spacer(8))
         val skillsCol = ui.column()
         col.addView(skillsCol)
@@ -2823,11 +2823,11 @@ class MainActivity : Activity() {
                 skillsCol.addView(r)
                 skillsCol.addView(ui.spacer(6))
             }
-            if (group.skills.isEmpty()) skillsCol.addView(ui.mutedLabel("No skills yet."))
+            if (group.skills.isEmpty()) skillsCol.addView(ui.mutedLabel("Belum ada skill."))
         }
         drawSkills()
         col.addView(ui.spacer(6))
-        col.addView(ui.button("+ Add skill") {
+        col.addView(ui.button("+ Tambah skill") {
             val skill = GroupSharedSkill()
             editSkill(skill) {
                 if (skill.name.isNotEmpty() || skill.content.isNotEmpty()) group.skills.add(skill)
@@ -2836,11 +2836,11 @@ class MainActivity : Activity() {
         })
 
         col.addView(ui.spacer(22))
-        col.addView(ui.button(if (existing == null) "Create group" else "Save", primary = true) {
+        col.addView(ui.button(if (existing == null) "Buat grup" else "Simpan", primary = true) {
             val members = memberBoxes.filter { it.second.isChecked }.map {
                 GroupChatMember(it.first.id, it.third.text.toString().trim().ifEmpty { null })
             }
-            if (members.isEmpty()) { toast("Pick at least one member."); return@button }
+            if (members.isEmpty()) { toast("Pilih minimal satu anggota."); return@button }
             group.name = nameInput.text.toString().trim().ifEmpty { "Group" }
             group.workflowMode = mode
             group.maxRelayHops = hops.coerceIn(1, 3)
