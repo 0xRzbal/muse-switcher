@@ -222,6 +222,14 @@ class MainActivity : Activity() {
         val acc = store.account(accountId) ?: return
         // Looking at this very account: no notification needed.
         if (appForeground && (screen as? Screen.Account)?.id == accountId) return
+        // A group round streams replies through this same page and has
+        // its own "round finished" notification; per-member reply pings
+        // during the round would just spam. Approvals still ping: a
+        // round stuck on a card needs the user.
+        if (type != "approval") {
+            val gid = engine.runningGroupId
+            if (gid != null && store.group(gid)?.members?.any { it.accountId == accountId } == true) return
+        }
         // Auto-approve will click it; only warn when it is off.
         if (type == "approval" && acc.autoApprove) return
         val title: String
