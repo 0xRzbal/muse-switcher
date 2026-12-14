@@ -744,7 +744,9 @@ class MainActivity : Activity() {
                 intArrayOf(ui.heroStart, ui.heroEnd)
             ).apply { cornerRadius = ui.dp(22).toFloat() }
         }
-        pill.addView(indicator, android.widget.FrameLayout.LayoutParams(0, ui.match))
+        pill.addView(indicator, android.widget.FrameLayout.LayoutParams(0, ui.dp(48)).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        })
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun tab(glyph: String, label: String, active: Boolean, target: Screen, dot: Boolean): View {
             val cell = LinearLayout(this).apply {
@@ -771,7 +773,9 @@ class MainActivity : Activity() {
             ui.lp(0, weight = 1f))
         tabs.addView(tab("\uD83D\uDC65", "Grup", grupActive, Screen.Groups,
             engine.runningGroupId != null), ui.lp(0, weight = 1f))
-        pill.addView(tabs, android.widget.FrameLayout.LayoutParams(ui.match, ui.wrap))
+        pill.addView(tabs, android.widget.FrameLayout.LayoutParams(ui.match, ui.dp(48)).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        })
         pill.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val innerW = pill.width - pill.paddingLeft - pill.paddingRight
             if (innerW <= 0) return@addOnLayoutChangeListener
@@ -789,7 +793,7 @@ class MainActivity : Activity() {
             }
             lastNavGrup = grupActive
         }
-        outer.addView(pill, LinearLayout.LayoutParams(ui.match, ui.wrap))
+        outer.addView(pill, LinearLayout.LayoutParams(ui.match, ui.dp(60)))
         return outer
     }
 
