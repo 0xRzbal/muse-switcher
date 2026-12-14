@@ -323,7 +323,6 @@
     // entry so the pending card renders. At most once per 15s, and
     // never on a page the user is looking at.
     const maybeOpenApprovalsPanel = () => {
-      if (window.__museAutoApproveHidden !== true) return false;
       const now = Date.now();
       if (now - lastPanelOpenAt < 15000) return false;
       if (hasPendingApproval()) return false;
@@ -333,8 +332,23 @@
         const lbl = getLbl(b);
         const aria = b.getAttribute('aria-label') || '';
         if (SINGLE_APPROVE_BTN_RE.test(lbl) || PUBLISH_BTN_RE.test(lbl) || ARCHIVE_BTN_RE.test(lbl) || REJECT_BTN_RE.test(lbl)) return false;
-        return /^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
-          || /\bapprovals?\b/i.test(aria);
+        if (/^(?:approvals?|needs review|pending approvals?|review approvals?)\b/i.test(lbl)
+          || /\bapprovals?\b/i.test(aria)) return true;
+        // rzbal (1.12.73): muse.ai's inline approval entry is a plain
+        // "Review" button; the Allow card only renders after it is
+        // clicked. On visible pages the panel opener used to be
+        // disabled, so bal had to click Review by hand before
+        // auto-approve could act. Click Review only when approval
+        // wording surrounds it.
+        if (/^review\b/i.test(lbl)) {
+          let node = b;
+          for (let i = 0; i < 5 && node; i++) {
+            const t = (node.textContent || '').replace(/\s+/g, ' ');
+            if (PROMPT_RE.test(t)) return true;
+            node = node.parentElement;
+          }
+        }
+        return false;
       });
       if (!target) return false;
       lastPanelOpenAt = now;
@@ -353,6 +367,7 @@
       for (const b of btns) {
         const l = getLbl(b);
         if (SINGLE_APPROVE_BTN_RE.test(l) || PUBLISH_BTN_RE.test(l) || ARCHIVE_BTN_RE.test(l)) return true;
+        if (/^(?:review|needs review|pending approvals?|review approvals?|approvals?)\b/i.test(l)) return true;
       }
       return false;
     };
