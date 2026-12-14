@@ -608,6 +608,9 @@
     if (candidateText && candidateText !== job.lastText) {
       job.lastText = candidateText;
       job.lastChangedAt = now;
+      if (!job.variantSeenAt) job.variantSeenAt = {};
+      if (!job.variantSeenAt[candidateText]) job.variantSeenAt[candidateText] = now;
+      if (/\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(candidateText) && !job.ipSeenAt) job.ipSeenAt = now;
     }
 
     const stableMs = now - (job.lastChangedAt || job.startedAt);
@@ -680,11 +683,16 @@
       const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
       const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
       const hardStableCapMs = isAsyncAgent ? 30000 : 22000;
+      const variantAgeMs = job.variantSeenAt && job.variantSeenAt[job.lastText]
+        ? now - job.variantSeenAt[job.lastText] : 0;
+      const ipAgeMs = job.ipSeenAt ? now - job.ipSeenAt : 0;
       if (
         (!effectiveGenerating && stableMs >= neededStableMs)
         || (!isGenerating && stableMs >= quietFallbackMs)
         || (!domGenerating && !recentDomMut && stableMs >= noDomFallbackMs)
         || stableMs >= hardStableCapMs
+        || (job.followupSeen && ipAgeMs >= 15000 && !isGenerating)
+        || (job.followupSeen && variantAgeMs >= 25000)
       ) {
         cleanupJob();
         return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
