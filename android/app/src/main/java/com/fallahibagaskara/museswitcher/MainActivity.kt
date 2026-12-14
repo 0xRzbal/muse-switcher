@@ -2715,7 +2715,6 @@ class MainActivity : Activity() {
             body.addView(ui.spacer(8))
         }
         optionRow("@", "@all", "Semua anggota", "@all ")
-        optionRow("\u26A1", "@Muse", "Kuota tersehat", "@Muse ")
         for (member in group.members) {
             val acc = store.account(member.accountId) ?: continue
             val inner = ui.row()
