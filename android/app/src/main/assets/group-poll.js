@@ -613,6 +613,24 @@
       if (!job.variantSeenAt[candidateText]) job.variantSeenAt[candidateText] = now;
       if (/\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(candidateText) && !job.ipSeenAt) job.ipSeenAt = now;
     }
+    // Core text = candidate minus volatile chrome (browser chip
+    // status + relative times). Stability of the core is what
+    // settles; chip clocks must not keep a finished turn open.
+    const coreText = (job.lastText || '')
+      .split(/\r?\n/)
+      .filter((l) => {
+        const t = l.trim();
+        if (!t) return false;
+        if (/^browser$/i.test(t)) return false;
+        if (/^(completed|working|running|failed|done)\b/i.test(t)) return false;
+        if (/\b\d+\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hour|hours)\s+ago\b/i.test(t)) return false;
+        return true;
+      })
+      .join('\n');
+    if (coreText && coreText !== job.lastCoreText) {
+      job.lastCoreText = coreText;
+      job.coreChangedAt = now;
+    }
 
     const stableMs = now - (job.lastChangedAt || job.startedAt);
     const elapsedMs = now - job.startedAt;
@@ -694,6 +712,8 @@
         || stableMs >= hardStableCapMs
         || (job.followupSeen && ipAgeMs >= 6000 && !isGenerating && !domGenerating)
         || (job.followupSeen && variantAgeMs >= 12000)
+        || (job.followupSeen && job.coreChangedAt && (now - job.coreChangedAt) >= 8000 && !isGenerating)
+        || (job.followupSeen && ipAgeMs >= 120000)
       ) {
         cleanupJob();
         return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
