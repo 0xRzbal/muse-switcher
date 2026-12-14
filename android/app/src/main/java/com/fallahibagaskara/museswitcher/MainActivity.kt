@@ -416,6 +416,7 @@ class MainActivity : Activity() {
         threadMessages = null; threadScroll = null; threadComposer = null
         threadChips = null; threadActions = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val outgoing: View? = if (uiLayer.childCount > 0) uiLayer.getChildAt(0) else null
         uiLayer.removeAllViews()
         // rzbal fork: two-tab shell (Chat / Grup) on the top-level screens.
         // Tab roots are cached and reused while their data signature is
@@ -476,11 +477,27 @@ class MainActivity : Activity() {
         shown.translationX = if (tabSwitch) 0f else dx
         shown.translationY = if (tabSwitch) 0f else ui.dp(6).toFloat()
         shown.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        shown.animate().alpha(1f).translationX(0f).translationY(0f)
-            .setDuration(if (tabSwitch) 150 else 220)
-            .setInterpolator(android.view.animation.DecelerateInterpolator())
-            .withEndAction { shown.setLayerType(View.LAYER_TYPE_NONE, null) }
-            .start()
+        val ease = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+        if (tabSwitch && outgoing != null && outgoing !== shown) {
+            // True crossfade: outgoing stays under the incoming screen
+            // and fades out while the new one fades in — no blank flash.
+            uiLayer.addView(outgoing, 0, FrameLayout.LayoutParams(ui.match, ui.match))
+            outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            outgoing.animate().alpha(0f).setDuration(240).setInterpolator(ease)
+                .withEndAction {
+                    uiLayer.removeView(outgoing)
+                    outgoing.alpha = 1f
+                    outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                }.start()
+            shown.animate().alpha(1f).setDuration(240).setInterpolator(ease)
+                .withEndAction { shown.setLayerType(View.LAYER_TYPE_NONE, null) }
+                .start()
+        } else {
+            shown.animate().alpha(1f).translationX(0f).translationY(0f)
+                .setDuration(220).setInterpolator(ease)
+                .withEndAction { shown.setLayerType(View.LAYER_TYPE_NONE, null) }
+                .start()
+        }
         refreshAutoApproveWatch()
         syncWebLayer()
     }
@@ -2767,6 +2784,17 @@ class MainActivity : Activity() {
     // Render bubble text, collapsing scraped "Browser / Completed · …"
     // chrome lines into a tappable chip so the answer reads clean.
     private fun addBubbleContent(bubble: LinearLayout, content: String, maxBubbleText: Int) {
+        // Size the bubble to its widest line so text flows sideways like
+        // the old app instead of collapsing into a narrow column.
+        val paint = android.text.TextPaint().apply {
+            textSize = 14.5f * resources.displayMetrics.scaledDensity
+        }
+        var widest = 0f
+        for (line in content.split("\n")) {
+            val w = paint.measureText(line)
+            if (w > widest) widest = w
+        }
+        bubble.minimumWidth = minOf(widest.toInt(), maxBubbleText) + ui.dp(26)
         val lines = content.split("\n")
         val browserIdx = lines.indexOfFirst { it.trim().equals("Browser", ignoreCase = true) }
         val statusLine = if (browserIdx >= 0) lines.getOrNull(browserIdx + 1)?.trim() ?: "" else ""
@@ -2774,14 +2802,16 @@ class MainActivity : Activity() {
             listOf("Completed", "Working", "Running", "Failed", "Done").any { statusLine.startsWith(it) }
         if (!isBrowserChrome) {
             bubble.addView(ui.label(content, 14.5f)
-                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText },
+                ui.lp(ui.match))
             return
         }
         val before = lines.subList(0, browserIdx).joinToString("\n").trim()
         val after = lines.subList(browserIdx + 2, lines.size).joinToString("\n").trim()
         if (before.isNotEmpty()) {
             bubble.addView(ui.label(before, 14.5f)
-                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText },
+                ui.lp(ui.match))
             bubble.addView(ui.spacer(6))
         }
         val done = statusLine.startsWith("Completed") || statusLine.startsWith("Done")
@@ -2795,7 +2825,8 @@ class MainActivity : Activity() {
         if (after.isNotEmpty()) {
             bubble.addView(ui.spacer(6))
             bubble.addView(ui.label(after, 14.5f)
-                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText },
+                ui.lp(ui.match))
         }
     }
 
