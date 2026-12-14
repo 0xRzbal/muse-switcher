@@ -42,6 +42,13 @@ class GroupEngine(
 
     var isRunning = false; private set
     var runningGroupId: String? = null; private set
+
+    /** True while this account's page must stay live for a round. */
+    fun isAccountBusy(accountId: String): Boolean {
+        val gid = runningGroupId ?: return false
+        val g = store.groups.firstOrNull { it.id == gid } ?: return false
+        return g.members.any { it.accountId == accountId }
+    }
     /** WebViews the UI must keep attached, at real size, while listed. */
     val mountedWebViews = mutableListOf<WebView>()
     val progressByMessage = mutableMapOf<String, String>()

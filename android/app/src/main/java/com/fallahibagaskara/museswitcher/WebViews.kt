@@ -613,6 +613,16 @@ class WebViewManager(
     /** Fired on the main scope when auto-approve clicks a button. */
     var onAutoApproveClick: ((AutoApproveLogEntry) -> Unit)? = null
 
+    /** Heartbeat: (accountId, connecting) every ~4s from live pages. */
+    var onHeartbeat: ((String, Boolean) -> Unit)? = null
+
+    inner class HeartbeatBridge(private val accountId: String) {
+        @android.webkit.JavascriptInterface
+        fun ping(connecting: Int) {
+            onHeartbeat?.invoke(accountId, connecting == 1)
+        }
+    }
+
     /**
      * Drains the page-side auto-approve click queue into the audit log.
      * Entries carry time + button label only; the account is added here.
@@ -642,6 +652,9 @@ class WebViewManager(
             entries.lastOrNull()?.let { onAutoApproveClick?.invoke(it) }
         }
     }
+
+    /** Existing view without creating one (watchdog / pause sweeps). */
+    fun peek(accountId: String): WebView? = webViews[accountId]
 
     @SuppressLint("SetJavaScriptEnabled")
     fun webView(account: MuseAccount): WebView {
@@ -724,6 +737,15 @@ class WebViewManager(
         val s = view.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
+        // Perf (bal: pages often slow): serve from cache aggressively,
+        // no text autosizing passes, no wide-viewport relayouts.
+        s.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+        s.textZoom = 100
+        s.setSupportZoom(false)
+        s.builtInZoomControls = false
+        s.displayZoomControls = false
+        s.useWideViewPort = false
+        s.loadWithOverviewMode = false
         s.userAgentString = DESKTOP_UA
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
@@ -787,6 +809,11 @@ class WebViewManager(
         // token that native creates only when THIS view's DownloadListener
         // fires, so a page cannot write files to Download on its own.
         view.addJavascriptInterface(BlobDownloadBridge(), BLOB_BRIDGE_NAME)
+        if (!isPopup) view.addJavascriptInterface(HeartbeatBridge(accountId), "MuseHeartbeat")
+        try {
+            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            view.settings.offscreenPreRaster = true
+        } catch (e: Exception) { }
         // Downloads: WebView has no built-in handling, so tapping a ZIP
         // attachment in a chat used to do nothing at all. The system
         // DownloadManager saves to the public Download folder (no storage

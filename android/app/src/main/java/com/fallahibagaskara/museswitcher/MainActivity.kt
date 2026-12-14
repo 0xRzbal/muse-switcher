@@ -239,6 +239,7 @@ class MainActivity : Activity() {
         engine = GroupEngine(store, webViews, scope) { refreshSoft() }
         engine.onMountChanged = { syncWebLayer() }
         engine.onRoundFinished = { gid, done, failed -> onRoundFinished(gid, done, failed) }
+        webViews.onHeartbeat = { accountId, connecting -> onHeartbeat(accountId, connecting) }
         webViews.onAutoApproveClick = { entry ->
             val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date(entry.at))
@@ -346,11 +347,58 @@ class MainActivity : Activity() {
 
     private var appForeground = false
 
+    private val pageHealth = HashMap<String, LongArray>() // id -> [lastPing, connectingSince, recoveries, lastRecoverAt]
+    private val healthHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val healthTick = object : Runnable {
+        override fun run() {
+            healthCheck()
+            healthHandler.postDelayed(this, 5000)
+        }
+    }
+
+    private fun onHeartbeat(accountId: String, connecting: Boolean) {
+        val now = System.currentTimeMillis()
+        val h = pageHealth.getOrPut(accountId) { longArrayOf(now, 0, 0, 0) }
+        h[0] = now
+        if (connecting) { if (h[1] == 0L) h[1] = now } else { h[1] = 0; h[2] = 0 }
+    }
+
+    /** Auto-recover a stuck account page: wake first, reload if it stays stuck. */
+    private fun healthCheck() {
+        if (!mainReady || !appForeground) return
+        val scr = screen as? Screen.Account ?: return
+        val acc = store.account(scr.id) ?: return
+        val view = webViews.peek(acc.id) ?: return
+        val now = System.currentTimeMillis()
+        val h = pageHealth[acc.id] ?: return
+        val silentFor = now - h[0]
+        val connectingFor = if (h[1] > 0) now - h[1] else 0
+        val stuck = connectingFor > 12000 || silentFor > 20000
+        if (!stuck) return
+        if (h[2] >= 3 || now - h[3] < 30000) return
+        h[2]++; h[3] = now
+        try { view.onResume() } catch (e: Exception) { }
+        if (h[2] >= 2 || silentFor > 20000) {
+            view.reload()
+            toast("Koneksi ${acc.name} dipulihkan (reload otomatis)")
+        } else {
+            view.evaluateJavascript(scripts.wake, null)
+        }
+    }
+
     override fun onResume() {
         appForeground = true
         super.onResume()
         activityResumed = true
         if (!mainReady) return
+        healthHandler.removeCallbacks(healthTick)
+        healthHandler.postDelayed(healthTick, 3000)
+        (screen as? Screen.Account)?.let { scr ->
+            webViews.peek(scr.id)?.let { v ->
+                try { v.onResume() } catch (e: Exception) { }
+                v.evaluateJavascript(scripts.wake, null)
+            }
+        }
         handleUpdateResume()
         // Cheap when not due: UpdateCheck returns without network
         // traffic unless a day has passed since the last attempt.
@@ -360,6 +408,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         appForeground = false
         activityResumed = false
+        healthHandler.removeCallbacks(healthTick)
         super.onPause()
     }
 
@@ -1863,6 +1912,14 @@ class MainActivity : Activity() {
         acc.lastOpenedAt = System.currentTimeMillis(); store.saveAccounts()
         val view = webViews.webView(acc)
         try { view.onResume() } catch (e: Exception) { }
+        // Perf: only the visible account page runs at full speed;
+        // other cached pages pause (group rounds and auto-approve
+        // resume their own views when they need them).
+        for (other in store.accounts) {
+            if (other.id == acc.id) continue
+            if (engine.isAccountBusy(other.id)) continue
+            try { webViews.peek(other.id)?.onPause() } catch (e: Exception) { }
+        }
         (view.parent as? ViewGroup)?.removeView(view)
 
         val bar = LinearLayout(this).apply {

@@ -78,6 +78,7 @@ class Scripts(private val context: Context) {
     val raf: String = asset("raf.js")
     val netHook: String = asset("nethook.js")
     val wake: String = asset("wake.js")
+    val heartbeat: String = asset("heartbeat.js")
     private val sendTemplate: String = asset("group-send.js")
     private val pollTemplate: String = asset("group-poll.js")
     val adapterJson: String = asset("adapter.json").trim()
