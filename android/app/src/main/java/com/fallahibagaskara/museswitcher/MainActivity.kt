@@ -2055,11 +2055,9 @@ class MainActivity : Activity() {
         fun parsedProxy(): Pair<AccountProxySettings?, String?>? {
             val text = proxyInput.text.toString().trim()
             if (text.isEmpty()) {
-                // rzbal fork: new accounts default to the FR relay exit so
-                // even the first sign-in leaves from a supported region.
-                return if (RelayDefaults.available) {
-                    RelayDefaults.settings("fr") to RelayDefaults.password
-                } else null to null
+                // rzbal fork (14 Dec 2026): new accounts default to Direct.
+                // Relay is opt-in only, typed in by hand.
+                return null to null
             }
             val parsed = ProxyLogic.parse(text)
             if (parsed == null) {

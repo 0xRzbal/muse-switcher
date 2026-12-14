@@ -272,7 +272,7 @@ object CookieLogic {
                 cookies = cookies,
                 // rzbal fork: imported accounts ride the FR relay by
                 // default so they never load direct from Indonesia.
-                proxy = if (RelayDefaults.available) RelayDefaults.settings("fr") else null
+                proxy = null // rzbal fork (14 Dec 2026): imports default to Direct
             ))
         }
         return BackupImport(added, skipped, true)
