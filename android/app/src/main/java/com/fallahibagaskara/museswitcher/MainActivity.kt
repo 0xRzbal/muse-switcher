@@ -3246,6 +3246,7 @@ class MainActivity : Activity() {
             val maxBubbleText = (resources.displayMetrics.widthPixels * 0.74).toInt()
             bubble.addView(ui.label(m.content, 14.5f, android.graphics.Color.WHITE)
                 .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+            bubble.addView(ui.textButton("\u29C9 Salin") { copyToClipboard(m.content) })
             bubble.setOnLongClickListener { messageMenu(groupId, m); true }
             row.addView(bubble, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -3290,12 +3291,18 @@ class MainActivity : Activity() {
             }, 13f))
             addTypingDots(bubble)
         }
-        if (m.date > 0) {
-            val timeLabel = ui.mutedLabel(
-                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                    .format(java.util.Date(m.date)), 10f)
-            timeLabel.gravity = Gravity.END
-            bubble.addView(timeLabel)
+        if (m.date > 0 || m.content.isNotEmpty()) {
+            val foot = ui.row()
+            if (m.content.isNotEmpty()) {
+                foot.addView(ui.textButton("\u29C9 Salin") { copyToClipboard(m.content) })
+            }
+            foot.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
+            if (m.date > 0) {
+                foot.addView(ui.mutedLabel(
+                    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                        .format(java.util.Date(m.date)), 10f))
+            }
+            bubble.addView(foot)
         }
         m.error?.let {
             if (m.content.isNotEmpty()) bubble.addView(ui.spacer(6))
@@ -3324,6 +3331,12 @@ class MainActivity : Activity() {
             return wrapCol
         }
         return row
+    }
+
+    private fun copyToClipboard(text: String, label: String = "Muse Switcher") {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        toast("Tersalin.")
     }
 
     private fun messageMenu(groupId: String, m: GroupChatMessage) {
