@@ -436,7 +436,24 @@
         job.resendTries++;
         job.lastResendAt = Date.now();
         try {
-          const sb = sendBtns.find((b) => isInteractiveBtn(b));
+          // Re-insert first: the page may never have registered the
+          // text in its framework state, leaving send disabled.
+          if (activeComposer && job.promptText) {
+            activeComposer.focus();
+            if (activeComposer.tagName === 'TEXTAREA' || activeComposer.tagName === 'INPUT') {
+              const proto = activeComposer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+              const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+              if (desc && typeof desc.set === 'function') desc.set.call(activeComposer, job.promptText);
+              else activeComposer.value = job.promptText;
+              try { activeComposer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: job.promptText })); } catch (_) {}
+            } else {
+              const sel = window.getSelection();
+              if (sel) { sel.removeAllRanges(); const r = document.createRange(); r.selectNodeContents(activeComposer); sel.addRange(r); }
+              document.execCommand('insertText', false, job.promptText);
+              try { activeComposer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: job.promptText })); } catch (_) {}
+            }
+          }
+          const sb = sendBtns.find((b) => isInteractiveBtn(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
           if (sb) sb.click();
           else if (activeComposer) {
             activeComposer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));

@@ -345,43 +345,56 @@
       } catch (_) {}
     };
 
-    let submitClicked = false;
+    // rzbal: verify-and-repair submit. Some pages (heavy chats)
+    // swallow the first insert/click: React never registers the
+    // text, the send button stays disabled, and the prompt silently
+    // never enters. Loop: ensure text present -> click enabled
+    // send -> verify composer cleared -> re-insert + Enter -> click.
+    const composerText = () => ((composer.value || composer.innerText || '') + '').trim();
+    const ensureText = () => {
+      if (composerText() === promptText.trim()) return;
+      try {
+        composer.focus();
+        if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+          const proto = composer.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (desc && typeof desc.set === 'function') desc.set.call(composer, promptText);
+          else composer.value = promptText;
+          try { composer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (_) {}
+        } else {
+          const sel = window.getSelection();
+          if (sel) { sel.removeAllRanges(); const r = document.createRange(); r.selectNodeContents(composer); sel.addRange(r); }
+          document.execCommand('insertText', false, promptText);
+          if (composerText() !== promptText.trim()) {
+            composer.textContent = promptText;
+            try { composer.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (_) {}
+            try { composer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: promptText })); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    };
+    const sentOk = () => {
+      try {
+        const curBlocks = collectBaseline().texts;
+        if (curBlocks.length > baselineBlocks.length) return true;
+        return composerText().length < Math.min(20, promptText.trim().length);
+      } catch (_) { return false; }
+    };
+    let submitDone = false;
     const trySubmit = (attempt) => {
       try {
-        if (submitClicked) return;
-        if (adapter.preferEnterSubmit && attempt === 0) {
-          submitClicked = true;
-          dispatchEnter();
-          setTimeout(() => {
-            try {
-              const curBlocks = collectBaseline().texts;
-              const rem = (composer.value || composer.innerText || '').trim();
-              if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
-                const sb = findSendBtn(true);
-                if (sb) sb.click();
-              }
-            } catch (_) {}
-          }, 450);
-          return;
-        }
-        const sendBtn = findSendBtn(attempt >= 4);
+        if (submitDone) return;
+        if (sentOk() && attempt > 0) { submitDone = true; return; }
+        ensureText();
+        const sendBtn = findSendBtn(attempt >= 3);
         if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
-          submitClicked = true;
           composer.focus();
           sendBtn.click();
-          setTimeout(() => {
-            try {
-              const curBlocks = collectBaseline().texts;
-              const rem = (composer.value || composer.innerText || '').trim();
-              if (curBlocks.length <= baselineBlocks.length && rem.length >= Math.min(20, promptText.trim().length)) {
-                dispatchEnter();
-              }
-            } catch (_) {}
-          }, 450);
-          return;
+        } else if (attempt % 2 === 1) {
+          dispatchEnter();
         }
-        if (attempt < 20) { setTimeout(() => trySubmit(attempt + 1), 80); return; }
-        submitClicked = true;
+        if (attempt < 14) { setTimeout(() => trySubmit(attempt + 1), 350); return; }
+        submitDone = true;
         dispatchEnter();
       } catch (_) {}
     };
