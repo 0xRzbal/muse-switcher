@@ -878,6 +878,7 @@ class MainActivity : Activity() {
                 webLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
             }
             view.visibility = View.VISIBLE
+            try { view.onResume() } catch (e: Exception) { }
         }
     }
 

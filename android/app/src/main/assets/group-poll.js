@@ -262,6 +262,10 @@
       if (!el) return '';
       if (el.querySelector && el.querySelector('table, tr')) return extractCleanText(el, false);
       const t = (el.innerText || '').trim();
+      // Mobile layouts can clamp innerText; if the raw text is far
+      // longer, trust the walker extraction instead.
+      const tc = (el.textContent || '').trim();
+      if (tc.length > t.length * 1.5 + 40) return extractCleanText(el, false);
       return t || extractCleanText(el, false);
     };
     const stripTailLite = (raw) => {
@@ -620,12 +624,18 @@
       // fake a follow-up; a follow-up is a new message appended after
       // a blank line, or text that replaced the ack outright.
       const ackRe = /(sebentar|nanti (gue|gw|saya) (kirim|laporkan|kabari)|lagi (gw|gue|saya) (buka|cek|proses)|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|sedang (gw|gue|saya|dibuka|dicek|diproses)|tunggu (sebentar|dulu)|proses dulu|on it|working on|browser working|will send|as soon as|let me check)/i;
+      // rzbal (1.12.59): muse.ai progress chrome ("Still sending",
+      // "Still pending") is never a reply. Treat it as an ack so the
+      // turn stays open for the real follow-up instead of settling
+      // on the placeholder (members 04/05, 14 Dec).
+      const progressRe = /^(still( sending| pending)?|sending|pending|仍在发送中|发送中)[.…]*$/i;
+      const isProgressText = progressRe.test(job.lastText.trim());
       const hasIpResult = /\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(job.lastText);
       if (isAsyncAgent && !job.followupSeen) {
         if (hasIpResult) {
           job.followupSeen = true;
         } else if (!job.ackText) {
-          if (ackRe.test(job.lastText)) { job.ackText = job.lastText; job.ackChangedAt = now; }
+          if (ackRe.test(job.lastText) || isProgressText) { job.ackText = job.lastText; job.ackChangedAt = now; }
         } else if (job.lastText.startsWith(job.ackText)) {
           const appended = job.lastText.slice(job.ackText.length);
           if (/^\s*\n\s*\n/.test(appended) && appended.trim().length > 20) job.followupSeen = true;

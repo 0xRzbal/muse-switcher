@@ -553,6 +553,11 @@ class GroupEngine(
 
         val wasCold = webViews.existing(accountId) == null
         val view = webViews.webView(account)
+        // A paused WebView freezes JS timers: muse.ai then sits at
+        // "Still sending" and the reply only completes when the user
+        // opens the direct chat (bal, 14 Dec, members 04/05). Member
+        // pages must run live for the whole turn.
+        try { view.onResume() } catch (e: Exception) { }
         onView(view, wasCold)
         webViewsByAccount[accountId] = view
         if (mountedWebViews.none { it === view }) {
