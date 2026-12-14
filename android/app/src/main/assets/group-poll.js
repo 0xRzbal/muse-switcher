@@ -447,6 +447,25 @@
 
     const now = Date.now();
     const isAsyncAgent = Boolean(adapter.asyncAgent);
+    if (job.lastText && job.lastPollMutAt != null && job.lastDomMutAt === job.lastPollMutAt
+        && (now - job.startedAt) > 4000) {
+      // Still honour the async hold + settle caps without re-scanning.
+      const stableFast = now - (job.lastChangedAt || job.startedAt);
+      const elapsedFast = now - job.startedAt;
+      const ackHold = isAsyncAgent && job.ackText && !job.followupSeen;
+      if (ackHold && stableFast < 240000 && elapsedFast < 600000) {
+        return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
+      }
+      if (!ackHold && stableFast >= 9000) {
+        if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
+        delete window.__museGroupJobs[jobId];
+        return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
+      }
+      if (stableFast < 9000) {
+        return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
+      }
+    }
+    job.lastPollMutAt = job.lastDomMutAt;
     const netState = window.__museNet;
     const apiPats = Array.isArray(adapter.chatApiPatterns) ? adapter.chatApiPatterns.map((p) => String(p || '').toLowerCase()).filter(Boolean) : [];
     const netEntries = (netState && Array.isArray(netState.entries)) ? netState.entries.filter((e) => e && e.id > (job.netStartSeq || 0)) : [];

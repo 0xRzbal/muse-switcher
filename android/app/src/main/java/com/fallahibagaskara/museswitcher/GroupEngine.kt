@@ -644,7 +644,7 @@ class GroupEngine(
         var silent = 0
         var lastRealText = ""
         while (System.currentTimeMillis() < deadline) {
-            delay(700)
+            delay(1200)
             if (!alive(id)) return Outcome.Cancelled
             val result = view.evalJson(pollJs)
             if (result == null) {
