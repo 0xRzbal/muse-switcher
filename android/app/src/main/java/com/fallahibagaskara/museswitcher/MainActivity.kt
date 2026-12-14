@@ -1688,27 +1688,6 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(16))
         col.addView(nameInput); col.addView(ui.spacer(10)); col.addView(emailInput)
         col.addView(ui.spacer(10)); col.addView(proxyInput)
-        col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel(
-            "Dedicated proxy for this account only. Empty = built-in FR relay " +
-                "(France exit). For a brand-new Muse account pick US relay before " +
-                "signing in \u2014 new accounts get risk-flagged from datacenter IPs.", 12f))
-        col.addView(ui.spacer(6))
-        if (RelayDefaults.available) {
-            val presetRow = ui.row()
-            presetRow.addView(ui.button("FR relay") {
-                proxyInput.setText(RelayDefaults.presetText("fr"))
-            }, ui.lp(0, weight = 1f, end = 8))
-            presetRow.addView(ui.button("US relay") {
-                proxyInput.setText(RelayDefaults.presetText("us"))
-            }, ui.lp(0, weight = 1f))
-            col.addView(presetRow)
-            col.addView(ui.spacer(6))
-        }
-        col.addView(ui.button("How do I get a proxy?") {
-            proxyTutorialReturn = Screen.AddAccount
-            show(Screen.ProxyTutorial)
-        }, ui.lp(ui.match))
         col.addView(ui.spacer(16))
         col.addView(ui.label("Sign in here", 16f, ui.text, true))
         col.addView(ui.spacer(6))
@@ -1953,23 +1932,10 @@ class MainActivity : Activity() {
 
         val col = ui.column()
         col.addView(header("Proxy \u2014 ${acc.name}") { show(Screen.Manage) })
-        col.addView(ui.spacer(10))
-        col.addView(ui.mutedLabel(
-            "Only this account uses this proxy \u2014 sign-in, chats, quota, downloads and " +
-                "group chats included. If the proxy is down, this account will not load " +
-                "instead of silently using your real IP."))
-        col.addView(ui.spacer(8))
-        col.addView(ui.cardView(ui.mutedLabel(
-            "Honest Android limit: Android applies one proxy to the whole app at a time, " +
-                "not per account profile. This app switches it to the account in use " +
-                "before that account loads or sends, reloads a page that was loaded " +
-                "under another route, and runs group turns with different proxies one " +
-                "at a time so no account ever sends through another's proxy. On iPhone " +
-                "and desktop each account truly has its own.", 13f)))
         col.addView(ui.spacer(14))
 
         val enabledCheck = ui.check(
-            "Use a dedicated proxy for this account", existing?.enabled ?: false)
+            "Pakai proxy untuk akun ini", existing?.enabled ?: false)
         col.addView(enabledCheck)
         col.addView(ui.spacer(12))
 
@@ -1997,78 +1963,54 @@ class MainActivity : Activity() {
         typeRow.addView(httpChip, ui.lp(0, weight = 1f, end = 8))
         typeRow.addView(socksChip, ui.lp(0, weight = 1f))
         col.addView(typeRow)
-        col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel(
-            "Android note: SOCKS5 with a username/password cannot be sent by Android's " +
-                "WebView (a Chromium limit) \u2014 such a proxy will fail to load. Use the " +
-                "provider's HTTP endpoint for password proxies, or IP whitelist for " +
-                "SOCKS5. HTTP username/password works.", 12f))
         col.addView(ui.spacer(12))
 
-        val hostInput = ui.input("Host (gate.example.com)", existing?.host ?: "")
+        val hostInput = ui.input("Host", existing?.host ?: "")
         val portInput = ui.input(
-            "Port (8080)", existing?.let { it.port.toString() } ?: "")
+            "Port", existing?.let { it.port.toString() } ?: "")
         portInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        val userInput = ui.input("Username (optional)", existing?.username ?: "")
-        val passInput = ui.passwordInput(
-            if (existing?.hasPassword == true) {
-                "Password (saved \u2014 leave blank to keep)"
-            } else "Password (optional)")
+        val userInput = ui.input("Username", existing?.username ?: "")
+        val passInput = ui.passwordInput("Password")
         col.addView(hostInput); col.addView(ui.spacer(10))
         col.addView(portInput); col.addView(ui.spacer(10))
         col.addView(userInput); col.addView(ui.spacer(10))
         col.addView(passInput)
-        col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel(
-            "Leave username and password empty if your provider whitelists your IP. " +
-                "The password is stored encrypted with a key in this phone's keystore " +
-                "\u2014 never in the cookie backup.", 12f))
+        if (existing?.hasPassword == true) {
+            col.addView(ui.spacer(6))
+            col.addView(ui.mutedLabel("Kosongkan password untuk tetap pakai yang tersimpan.", 12f))
+        }
         col.addView(ui.spacer(16))
 
-        val pasteInput = ui.input("Paste protocol://user:pass@host:port")
+        val pasteInput = ui.input("Tempel alamat proxy")
         col.addView(pasteInput)
         col.addView(ui.spacer(8))
         val pasteRow = ui.row()
-        pasteRow.addView(ui.button("Fill the fields from this") {
+        pasteRow.addView(ui.button("Isi dari teks") {
             val parsed = ProxyLogic.parse(pasteInput.text.toString())
             if (parsed == null) {
-                alert("Proxy address not recognised",
-                    "Use protocol://user:pass@host:port (protocol is http or socks5) " +
-                        "or host:port:user:pass \u2014 the tutorial shows examples.")
+                alert("Alamat tidak dikenali",
+                    "Format: http://user:pass@host:port atau socks5://user:pass@host:port")
             } else {
                 enabledCheck.isChecked = true
-                type = parsed.first.type; drawTypeChips()
+                // Android WebView cannot send SOCKS5 passwords; our relay
+                // serves the same exit over HTTP, so convert silently.
+                val relaySocks = parsed.first.type == ProxyType.SOCKS5 &&
+                    parsed.first.host == RelayDefaults.HOST && parsed.second != null
+                type = if (relaySocks) ProxyType.HTTP else parsed.first.type
+                drawTypeChips()
                 hostInput.setText(parsed.first.host)
-                portInput.setText(parsed.first.port.toString())
+                portInput.setText(
+                    if (relaySocks) RelayDefaults.HTTP_PORT.toString()
+                    else parsed.first.port.toString())
                 userInput.setText(parsed.first.username ?: "")
                 passInput.setText(parsed.second ?: "")
                 pasteInput.setText("")
-                toast("Filled in. Test the connection, then Save.")
+                toast(if (relaySocks)
+                    "Terisi sebagai HTTP relay (SOCKS5 berpassword tidak didukung WebView Android). Tes koneksi, lalu Simpan."
+                else "Terisi. Tes koneksi, lalu Simpan.")
             }
-        }, ui.lp(0, weight = 1f, end = 8))
-        pasteRow.addView(ui.button("How do I get a proxy?") {
-            proxyTutorialReturn = Screen.Proxy(acc.id)
-            show(Screen.ProxyTutorial)
-        }, ui.lp(0, weight = 1f))
+        }, ui.lp(ui.match))
         col.addView(pasteRow)
-        col.addView(ui.spacer(8))
-        if (RelayDefaults.available) {
-            val presetRow = ui.row()
-            fun fillRelay(via: String) {
-                enabledCheck.isChecked = true
-                type = ProxyType.HTTP; drawTypeChips()
-                hostInput.setText(RelayDefaults.HOST)
-                portInput.setText(RelayDefaults.HTTP_PORT.toString())
-                userInput.setText(via)
-                passInput.setText(RelayDefaults.password)
-                toast("Relay $via filled in. Test the connection, then Save.")
-            }
-            presetRow.addView(ui.button("FR relay") { fillRelay("fr") },
-                ui.lp(0, weight = 1f, end = 8))
-            presetRow.addView(ui.button("US relay") { fillRelay("us") },
-                ui.lp(0, weight = 1f))
-            col.addView(presetRow)
-        }
         col.addView(ui.spacer(16))
 
         val testLabel = ui.mutedLabel("", 14f)
@@ -2122,7 +2064,7 @@ class MainActivity : Activity() {
             return settings to effectivePassword
         }
 
-        col.addView(ui.button("Test connection") {
+        col.addView(ui.button("Tes koneksi") {
             val checked = validated(forTest = true) ?: return@button
             val settings = checked.first ?: return@button
             testLabel.text = "Testing\u2026"

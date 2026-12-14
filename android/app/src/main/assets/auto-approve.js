@@ -129,7 +129,7 @@
     const clickedAt = new WeakMap();
     const clickTimes = [];
     let lastPanelOpenAt = 0;
-    const getLbl = (b) => ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+    const getLbl = (b) => ((b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
     // Publish context in the card text with button-label lines removed:
     // "Allow X to post this photo on Instagram?" qualifies from its
     // title, while a bare composer whose only publish words are its
@@ -194,7 +194,7 @@
     };
     // One approval scope -> the single vetted button, or null.
     const vetApprovalScope = (box, maxText) => {
-      const txt = (box.innerText || box.textContent || '').trim();
+      const txt = (box.textContent || '').trim();
       if (!txt || txt.length > maxText) return null;
       // A card with fields is a form (credentials, amounts, recipients),
       // never a plain tool approval — in Full mode too.
@@ -258,8 +258,8 @@
       // must still pass every vetting rule above, text cap included, so
       // a whole message quoting an approval can never qualify.
       const affirmatives = Array.from(document.querySelectorAll('button, [role="button"]'))
-        .filter((b) => isClickable(b)
-          && (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b)) || ARCHIVE_BTN_RE.test(getLbl(b))));
+        .filter((b) => (SINGLE_APPROVE_BTN_RE.test(getLbl(b)) || PUBLISH_BTN_RE.test(getLbl(b)) || ARCHIVE_BTN_RE.test(getLbl(b)))
+          && isClickable(b));
       for (const btn of affirmatives) {
         let parent = btn.parentElement;
         for (let depth = 0; depth < 8 && parent && parent !== document.body; depth++) {
@@ -278,7 +278,7 @@
       const scopes = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [class*="permission" i], [class*="approval" i], [class*="confirm" i], [data-testid*="approval" i], [data-testid*="permission" i]'));
       for (const box of scopes) {
         if (!isNotHidden(box)) continue;
-        const txt = (box.innerText || box.textContent || '').trim();
+        const txt = (box.textContent || '').trim();
         if (!txt || txt.length > 3000 || !PROMPT_RE.test(txt)) continue;
         const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
         // A waiting publish card counts as pending too (same publish-
@@ -302,7 +302,7 @@
           for (let depth = 0; depth < 4 && parent && parent !== mainEl; depth++) {
             const siblingBtns = Array.from(parent.querySelectorAll('button, [role="button"]')).filter((b) => !b.disabled && isNotHidden(b));
             if (siblingBtns.length <= 8 && siblingBtns.some((b) => REJECT_BTN_RE.test(getLbl(b)))) {
-              const ctxTxt = (parent.innerText || parent.textContent || '').trim();
+              const ctxTxt = (parent.textContent || '').trim();
               const abLbl = getLbl(ab);
               const promptOk = ARCHIVE_BTN_RE.test(abLbl) ? ARCHIVE_PROMPT_RE.test(ctxTxt) : PROMPT_RE.test(ctxTxt);
               const ctxOk = PUBLISH_BTN_RE.test(abLbl) ? hasPublishContext(ctxTxt, siblingBtns)
@@ -345,8 +345,23 @@
     window.__museHasPendingApproval = hasPendingApproval;
     if (!Array.isArray(window.__museAutoApproveLog)) window.__museAutoApproveLog = [];
     window.__museAutoApproveDrainLog = () => window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length);
+    // Cheap gate (rzbal perf pass): label-only sweep first. The full
+    // vetting reads layout (computed style / rects) and used to run
+    // every 1.4s over the whole chat DOM — that was the visible lag.
+    const quickGate = () => {
+      const btns = document.querySelectorAll('button, [role="button"]');
+      for (const b of btns) {
+        const l = getLbl(b);
+        if (SINGLE_APPROVE_BTN_RE.test(l) || PUBLISH_BTN_RE.test(l) || ARCHIVE_BTN_RE.test(l)) return true;
+      }
+      return false;
+    };
     window.__museScanAutoApprove = () => {
       if (window.__museAutoApprove !== true) return false;
+      if (!quickGate()) {
+        try { maybeOpenApprovalsPanel(); } catch (_) {}
+        return false;
+      }
       const btn = findApprovalTarget();
       if (!btn) {
         try { maybeOpenApprovalsPanel(); } catch (_) {}
@@ -367,6 +382,6 @@
       if (window.__museAutoApproveLog.length > 100) window.__museAutoApproveLog.splice(0, window.__museAutoApproveLog.length - 100);
       return true;
     };
-    setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 1400);
+    setInterval(() => { try { if (window.__museAutoApprove === true) window.__museScanAutoApprove(); } catch (_) {} }, 3000);
   } catch (_) {}
 })();
