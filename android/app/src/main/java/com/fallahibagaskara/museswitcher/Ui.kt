@@ -174,12 +174,12 @@ class Ui(val activity: Activity) {
             text = s; isAllCaps = false; textSize = 14f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             when {
-                primary -> { background = rounded(accent, 12); setTextColor(Color.WHITE) }
-                dangerBtn -> { background = rounded(card, 12, line); setTextColor(danger) }
-                else -> { background = rounded(card, 12, line); setTextColor(this@Ui.text) }
+                primary -> { background = rounded(accent, 24); setTextColor(Color.WHITE) }
+                dangerBtn -> { background = rounded(card, 24, line); setTextColor(danger) }
+                else -> { background = rounded(card, 24, line); setTextColor(this@Ui.text) }
             }
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            minHeight = dp(40); minimumHeight = dp(40)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            minHeight = dp(46); minimumHeight = dp(46)
             setOnClickListener { onClick() }
         }
 
@@ -196,7 +196,7 @@ class Ui(val activity: Activity) {
         EditText(activity).apply {
             hint = hintText; setText(value)
             textSize = 15f; setTextColor(this@Ui.text); setHintTextColor(muted)
-            background = rounded(card, 12, line)
+            background = rounded(card, 16, line)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             if (multiline) {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE

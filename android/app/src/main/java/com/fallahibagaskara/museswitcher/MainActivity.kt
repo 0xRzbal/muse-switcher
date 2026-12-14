@@ -2603,7 +2603,7 @@ class MainActivity : Activity() {
         col.addView(chipScroll)
 
         val composer = ui.input("Pesan…  @all atau @nama", multiline = true, minLines = 1)
-        composer.background = ui.rounded(ui.card, 20, ui.line)
+        composer.background = ui.rounded(ui.card, 23, ui.line)
         composer.maxLines = 4
         composer.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
         composer.minHeight = ui.dp(40)
@@ -2611,7 +2611,10 @@ class MainActivity : Activity() {
         val inputRow = ui.row()
         inputRow.gravity = Gravity.BOTTOM
         inputRow.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(14))
-        inputRow.addView(ui.button("@") { mentionPicker(groupId) }, ui.lp(ui.dp(46), end = 8))
+        val atBtn = ui.button("@") { mentionPicker(groupId) }
+        atBtn.background = ui.rounded(ui.card, 23, ui.line)
+        atBtn.setPadding(0, 0, 0, 0)
+        inputRow.addView(atBtn, ui.lp(ui.dp(46), ui.dp(46), end = 8))
         inputRow.addView(composer, ui.lp(0, weight = 1f))
         val actions = ui.row()
         threadActions = actions
@@ -2694,7 +2697,7 @@ class MainActivity : Activity() {
         val browserIdx = lines.indexOfFirst { it.trim().equals("Browser", ignoreCase = true) }
         val statusLine = if (browserIdx >= 0) lines.getOrNull(browserIdx + 1)?.trim() ?: "" else ""
         val isBrowserChrome = browserIdx >= 0 &&
-            Regex("^(Completed|Working|Running|Failed|Done)\b").containsMatchIn(statusLine)
+            listOf("Completed", "Working", "Running", "Failed", "Done").any { statusLine.startsWith(it) }
         if (!isBrowserChrome) {
             bubble.addView(ui.label(content, 14.5f)
                 .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
