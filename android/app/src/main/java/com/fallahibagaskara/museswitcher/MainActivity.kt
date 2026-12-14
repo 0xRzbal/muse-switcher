@@ -154,6 +154,62 @@ class MainActivity : Activity() {
         private const val REQ_WEB_FILE = 43
     }
 
+    private var pendingOpenGroupId: String? = null
+    private val threadRendered = HashMap<String, Pair<Int, View>>()
+    private val finishedAtByMessage = HashMap<String, Long>()
+    private val seenActiveMessages = HashSet<String>()
+    private var threadTicker: Runnable? = null
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("openGroupId")?.let { gid ->
+            if (::store.isInitialized && store.group(gid) != null) show(Screen.Thread(gid))
+        }
+    }
+
+    private fun haptic(constant: Int) {
+        try { window.decorView.performHapticFeedback(constant) } catch (e: Exception) { }
+    }
+
+    private fun onRoundFinished(groupId: String, done: Int, failed: Int) {
+        haptic(android.view.HapticFeedbackConstants.CONFIRM)
+        val group = store.group(groupId) ?: return
+        val title = if (failed == 0) "Ronde grup selesai" else "Ronde grup selesai, ada yang gagal"
+        val body = "${group.name.ifEmpty { "Grup" }}: $done selesai" +
+            if (failed > 0) ", $failed gagal" else ""
+        try {
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(android.app.NotificationChannel(
+                    "group_rounds", "Group rounds",
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT
+                ).apply { description = "Group chat round finished" })
+            }
+            val open = android.content.Intent(this, MainActivity::class.java).apply {
+                putExtra("openGroupId", groupId)
+                flags = android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val pi = android.app.PendingIntent.getActivity(
+                this, groupId.hashCode(), open,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (android.os.Build.VERSION.SDK_INT >= 26)
+                android.app.Notification.Builder(this, "group_rounds")
+            else @Suppress("DEPRECATION") android.app.Notification.Builder(this)
+            val notif = builder
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(groupId.hashCode(), notif)
+        } catch (e: Exception) { }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ui = Ui(this)
@@ -182,6 +238,14 @@ class MainActivity : Activity() {
         webViews.quota = QuotaService(store, scope) { refreshSoft() }
         engine = GroupEngine(store, webViews, scope) { refreshSoft() }
         engine.onMountChanged = { syncWebLayer() }
+        engine.onRoundFinished = { gid, done, failed -> onRoundFinished(gid, done, failed) }
+        webViews.onAutoApproveClick = { entry ->
+            val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date(entry.at))
+            toast("\uD83D\uDEE1 Auto-approve: ${entry.accountName} klik \u201C${entry.label}\u201D $time")
+            refreshSoft()
+        }
+        intent?.getStringExtra("openGroupId")?.let { pendingOpenGroupId = it }
         webViews.protectedIds = {
             val ids = mutableSetOf<String>()
             (screen as? Screen.Account)?.let { ids.add(it.id) }
@@ -249,6 +313,10 @@ class MainActivity : Activity() {
         }
         mainReady = true
         show(Screen.Dashboard)
+        pendingOpenGroupId?.let { gid ->
+            pendingOpenGroupId = null
+            if (store.group(gid) != null) show(Screen.Thread(gid))
+        }
         maybeCheckForUpdate()
         // Foreground auto-approve watcher tick: keep hidden pages for
         // ON accounts mounted behind the UI (dashboard included, no
@@ -1021,6 +1089,14 @@ class MainActivity : Activity() {
                 }
                 if (acc.autoApprove) {
                     nameRow.addView(ui.badge("\uD83D\uDEE1 ${acc.autoApproveModeLabel}", true), ui.lp(ui.wrap, start = 6))
+                }
+                val planPct = snap?.planRemainingPercent
+                if (planPct != null && planPct <= 20) {
+                    val low = ui.label("Kuota rendah", 11f,
+                        if (planPct <= 10) ui.danger else ui.warn, true)
+                    low.background = ui.rounded(ui.card, 10, if (planPct <= 10) ui.danger else ui.warn)
+                    low.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2))
+                    nameRow.addView(low, ui.lp(ui.wrap, start = 6))
                 }
                 names.addView(nameRow)
                 val stale = snap != null && System.currentTimeMillis() - snap.checkedAt > 30 * 60_000
@@ -2388,8 +2464,37 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Plain cookies backup (JSON)")
             .setMessage("The same format as the Mac and iOS apps. Treat the file like a password: whoever holds it is logged in. Proxy settings and passwords are not included.")
             .setPositiveButton("Export all") { _, _ -> exportBackup() }
-            .setNeutralButton("Import file…") { _, _ -> pickImportFile() }
+            .setNeutralButton("Full backup…") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Full backup (accounts + groups)")
+                    .setMessage("Exports accounts (with cookies + proxy settings, no proxy passwords) and all groups with their messages. Import adds what is missing; existing accounts/groups are kept. Treat the file like a password.")
+                    .setPositiveButton("Export full") { _, _ -> exportFullBackup() }
+                    .setNeutralButton("Import file…") { _, _ -> pickImportFile() }
+                    .setNegativeButton("Cancel", null).show()
+            }
             .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun exportFullBackup() {
+        if (store.accounts.isEmpty()) { toast("No accounts to export yet."); return }
+        for (acc in store.accounts) webViews.syncMirror(acc.id)
+        val root = org.json.JSONObject()
+        root.put("format", "muse-switcher-full-backup")
+        root.put("version", 2)
+        val accs = org.json.JSONArray()
+        for (acc in store.accounts) accs.put(acc.toJson())
+        root.put("accounts", accs)
+        val grps = org.json.JSONArray()
+        for (g in store.groups) grps.put(g.toJson())
+        root.put("groups", grps)
+        pendingExport = root.toString()
+        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "muse-switcher-full-backup-$stamp.json")
+        }
+        try { startActivityForResult(intent, REQ_EXPORT_FILE) }
+        catch (e: Exception) { toast("No file picker on this device.") }
     }
 
     private fun exportBackup() {
@@ -2420,6 +2525,26 @@ class MainActivity : Activity() {
 
     private fun handleImportedText(text: String) {
         val trimmed = text.trim()
+        if (trimmed.startsWith("{") && trimmed.contains("\"muse-switcher-full-backup\"")) {
+            try {
+                val root = org.json.JSONObject(trimmed)
+                var addedAcc = 0; var addedGrp = 0
+                val accs = root.optJSONArray("accounts")
+                if (accs != null) for (i in 0 until accs.length()) {
+                    val acc = MuseAccount.fromJson(accs.optJSONObject(i) ?: continue) ?: continue
+                    if (store.account(acc.id) == null) { store.accounts.add(acc); addedAcc++ }
+                }
+                val grps = root.optJSONArray("groups")
+                if (grps != null) for (i in 0 until grps.length()) {
+                    val g = GroupChatGroup.fromJson(grps.optJSONObject(i) ?: continue)
+                    if (store.group(g.id) == null) { store.groups.add(g); addedGrp++ }
+                }
+                store.saveAccounts(); store.saveGroups()
+                toast("Full backup imported: $addedAcc account(s), $addedGrp group(s) added.")
+                refreshSoft()
+            } catch (e: Exception) { toast("Full backup import failed: ${e.message}") }
+            return
+        }
         if (trimmed.startsWith("{")) {
             val result = CookieLogic.importBackup(trimmed, store.accounts)
             if (!result.valid) {
@@ -2738,8 +2863,12 @@ class MainActivity : Activity() {
         bar.addView(ui.button("‹") { show(Screen.Groups) }, ui.lp(ui.wrap, end = 8))
         val titles = ui.column()
         titles.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true))
-        titles.addView(ui.mutedLabel(
+        val subRow = ui.row()
+        val dot = View(this).apply { tag = "groupDot"; background = ui.rounded(0xFF30D158.toInt(), 5) }
+        subRow.addView(dot, ui.lp(ui.dp(9), ui.dp(9), end = 6))
+        subRow.addView(ui.mutedLabel(
             "${group.workflowMode.label} · ${group.members.count { store.account(it.accountId) != null }} members · max ${GroupEngine.MAX_CONCURRENT} at once", 11f))
+        titles.addView(subRow)
         bar.addView(titles, ui.lp(0, weight = 1f))
         bar.addView(ui.button("\u2699") { show(Screen.GroupSettings(groupId)) }, ui.lp(ui.wrap))
         col.addView(bar)
@@ -2747,6 +2876,7 @@ class MainActivity : Activity() {
         val messages = ui.column()
         messages.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14))
         threadMessages = messages
+        threadRendered.clear()
         val scroll = ScrollView(this).apply { addView(messages); isFillViewport = true }
         threadScroll = scroll
         col.addView(scroll, LinearLayout.LayoutParams(ui.match, 0, 1f))
@@ -2786,15 +2916,38 @@ class MainActivity : Activity() {
     private fun updateThread(groupId: String, scrollToBottom: Boolean = false) {
         val group = store.group(groupId) ?: return
         val messages = threadMessages ?: return
-        messages.removeAllViews()
+        // Incremental render: reuse bubble views whose signature is
+        // unchanged; only new/changed bubbles are rebuilt.
+        val alive = HashSet<String>()
+        val ordered = mutableListOf<View>()
         if (group.messages.isEmpty()) {
-            messages.addView(ui.mutedLabel(
+            ordered.add(ui.mutedLabel(
                 "Belum ada ronde. Tulis prompt di bawah — tanpa mention terkirim ke semua anggota; @nama memilih anggota tertentu."))
         }
         for (m in group.messages) {
-            messages.addView(messageView(groupId, m))
+            alive.add(m.id)
+            if (!m.status.isTerminal) seenActiveMessages.add(m.id)
+            if (m.status.isTerminal && m.id in seenActiveMessages && m.id !in finishedAtByMessage) {
+                finishedAtByMessage[m.id] = System.currentTimeMillis()
+            }
+            val sig = m.content.hashCode() * 31 + m.status.ordinal * 7 +
+                (m.error?.hashCode() ?: 0) * 13 +
+                (engine.progressByMessage[m.id]?.hashCode() ?: 0) * 17 +
+                (if (m.status.isTerminal) 1 else 0)
+            val cached = threadRendered[m.id]
+            val view = if (cached != null && cached.first == sig) cached.second
+            else messageView(groupId, m).also { threadRendered[m.id] = sig to it }
+            (view.parent as? ViewGroup)?.removeView(view)
+            ordered.add(view)
+        }
+        threadRendered.keys.retainAll(alive)
+        messages.removeAllViews()
+        for (v in ordered) {
+            messages.addView(v)
             messages.addView(ui.spacer(10))
         }
+        updateGroupStatusDot(group)
+        scheduleThreadTicker(groupId)
         // Chips: @all (no targets picked) or specific members. Targets are
         // used only when the text names nobody.
         threadChips?.let { chips ->
@@ -2817,6 +2970,14 @@ class MainActivity : Activity() {
                     ui.lp(ui.wrap, ui.dp(46)))
             } else {
                 actions.addView(ui.button("Send", primary = true) {
+                    haptic(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestPermissions(
+                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 52)
+                    }
                     val text = threadComposer?.text?.toString() ?: ""
                     val refusal = engine.send(groupId, text, chipTargets.toList())
                     if (refusal != null) alert("Not sent", refusal)
@@ -2830,6 +2991,50 @@ class MainActivity : Activity() {
         if (scrollToBottom || engine.isRunning) {
             threadScroll?.post { threadScroll?.fullScroll(View.FOCUS_DOWN) }
         }
+    }
+
+    private fun elapsedText(m: GroupChatMessage): String {
+        if (m.date <= 0) return ""
+        val end = if (m.status.isTerminal) (finishedAtByMessage[m.id] ?: return "")
+        else System.currentTimeMillis()
+        val secs = ((end - m.date) / 1000).coerceAtLeast(0)
+        return if (secs < 60) "$secs dtk" else "${secs / 60} mnt ${secs % 60} dtk"
+    }
+
+    private fun scheduleThreadTicker(groupId: String) {
+        threadTicker?.let { threadMessages?.removeCallbacks(it) }
+        val group = store.group(groupId) ?: return
+        if (group.messages.none { !it.status.isTerminal }) return
+        val r = object : Runnable {
+            override fun run() {
+                val g = store.group(groupId) ?: return
+                var anyActive = false
+                for (m in g.messages) {
+                    if (!m.status.isTerminal) {
+                        anyActive = true
+                        (threadMessages?.findViewWithTag<View>("timer:${m.id}")
+                            as? TextView)?.text = elapsedText(m)
+                    }
+                }
+                if (anyActive) threadMessages?.postDelayed(this, 1000)
+            }
+        }
+        threadTicker = r
+        threadMessages?.postDelayed(r, 1000)
+    }
+
+    private fun updateGroupStatusDot(group: GroupChatGroup) {
+        val dot = threadMessages?.rootView?.findViewWithTag<View>("groupDot") ?: return
+        val lastRound = group.messages.filter { !it.isUser }.takeLast(12)
+        val color = when {
+            engine.isRunning && engine.runningGroupId == group.id -> ui.accent
+            lastRound.any {
+                it.status == GroupChatStatus.FAILED || it.status == GroupChatStatus.NEEDS_LOGIN ||
+                    it.status == GroupChatStatus.TIMED_OUT
+            } -> ui.danger
+            else -> 0xFF30D158.toInt()
+        }
+        dot.background = ui.rounded(color, 5)
     }
 
     // Animated typing dots while a member is still working.
@@ -2933,7 +3138,10 @@ class MainActivity : Activity() {
             GroupChatStatus.TIMED_OUT -> ui.danger
             else -> ui.accent
         }
-        head.addView(ui.label(m.status.label, 11f, statusColor, true))
+        val timerLabel = ui.mutedLabel(elapsedText(m), 11f)
+        timerLabel.tag = "timer:${m.id}"
+        head.addView(timerLabel)
+        head.addView(ui.label(m.status.label, 11f, statusColor, true), ui.lp(ui.wrap, start = 6))
         col.addView(head)
         col.addView(ui.spacer(4))
         val bubble = ui.column()

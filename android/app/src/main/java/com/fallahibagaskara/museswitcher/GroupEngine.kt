@@ -46,6 +46,8 @@ class GroupEngine(
     val mountedWebViews = mutableListOf<WebView>()
     val progressByMessage = mutableMapOf<String, String>()
     var onMountChanged: (() -> Unit)? = null
+    /** Fired once when a round ends: groupId, done count, failed count. */
+    var onRoundFinished: ((String, Int, Int) -> Unit)? = null
 
     private var batchId: String? = null
     private var batchGroupId: String? = null
@@ -221,12 +223,20 @@ class GroupEngine(
                 webViews.quota.refresh(accountId, view, force = true)
             }
         }
+        val finishedIds = batchMessageIds.toSet()
         batchJob = null; batchGroupId = null
         batchMessageIds.clear(); sentMessageIds.clear(); sentAccountIds.clear()
         webViewsByAccount.clear(); pageJobs.clear(); activeAccountIds.clear()
         mountedWebViews.clear(); progressByMessage.clear()
         isRunning = false; runningGroupId = null
         onMountChanged?.invoke(); onUpdate()
+        val msgs = store.group(groupId)?.messages.orEmpty().filter { it.id in finishedIds }
+        val done = msgs.count { it.status == GroupChatStatus.DONE }
+        val failed = msgs.count {
+            it.status == GroupChatStatus.FAILED || it.status == GroupChatStatus.NEEDS_LOGIN ||
+                it.status == GroupChatStatus.TIMED_OUT
+        }
+        if (msgs.isNotEmpty()) onRoundFinished?.invoke(groupId, done, failed)
     }
 
     private fun cleanupPageJobs() {

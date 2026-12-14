@@ -610,6 +610,9 @@ class WebViewManager(
             " window.__museScanAutoApprove();", null)
     }
 
+    /** Fired on the main scope when auto-approve clicks a button. */
+    var onAutoApproveClick: ((AutoApproveLogEntry) -> Unit)? = null
+
     /**
      * Drains the page-side auto-approve click queue into the audit log.
      * Entries carry time + button label only; the account is added here.
@@ -636,6 +639,7 @@ class WebViewManager(
                 ))
             }
             store.appendAutoApproveLog(entries)
+            entries.lastOrNull()?.let { onAutoApproveClick?.invoke(it) }
         }
     }
 
