@@ -35,7 +35,7 @@ class GroupEngine(
 ) {
     companion object {
         const val MAX_CONCURRENT = 3
-        private const val POLL_DEADLINE_MS = 300_000L
+        private const val POLL_DEADLINE_MS = 660_000L
         private const val COOLDOWN_MS = 120_000L
         private const val STICKY_MAX_USED = 85
     }

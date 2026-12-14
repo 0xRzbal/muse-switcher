@@ -443,6 +443,11 @@
     const activePostStream = poolNet.some((e) => (e.method === 'POST' || (e.isStream && !isAsyncAgent)) && !e.done && (now - (e.updatedAt || e.startedAt || 0)) < 12000);
     const activePushStream = !isAsyncAgent && Boolean(netState && ((netState.wsLastAt > (job.netStartAt || 0) && now - netState.wsLastAt < 4000) || (netState.esLastAt > (job.netStartAt || 0) && now - netState.esLastAt < 4000)));
     const netGenerating = activePostStream || activePushStream;
+    // rzbal: a reply candidate is only believable once the send is
+    // confirmed (new user turn in DOM, or a 2xx chat POST after job
+    // start). DOM node growth alone (page still loading) used to let
+    // a pre-existing last message pose as the reply.
+    const okPostEarly = relevantNet.some((e) => e.method === 'POST' && e.status >= 200 && e.status < 300);
 
     let candidateText = '';
     if (!stillUnsent) {
@@ -455,7 +460,7 @@
         }
       }
 
-      if (!candidateText && (confirmedNewTurn || hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+      if (!candidateText && (confirmedNewTurn || hasNewUserTurn || okPostEarly)) {
         const baseAsstSelector = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
         const assistantSelector = adapterAsst.length ? adapterAsst.join(', ') + ', ' + baseAsstSelector : baseAsstSelector;
         let rawAsstNodes = [];
@@ -477,7 +482,7 @@
         if (collectedAsst.length > 0) candidateText = userTurnBox ? collectedAsst.join('\n\n') : collectedAsst[collectedAsst.length - 1];
       }
 
-      if (!candidateText && !userTurnBox && (hasNewUserTurn || allNodes.length > (job.baselineCount || 0))) {
+      if (!candidateText && !userTurnBox && (hasNewUserTurn || okPostEarly)) {
         for (let i = allNodes.length - 1; i >= 0; i--) {
           if (i < (job.baselineCount || 0)) continue;
           const el = allNodes[i];
@@ -538,6 +543,23 @@
     const effectiveGenerating = isGenerating || recentDomMut;
 
     if (job.lastText) {
+      // rzbal async follow-up: an ack ("lagi dibuka…", "Browser
+      // Working") means delegated work is still running and the real
+      // answer arrives as a later message. Settling on the ack (the
+      // old behaviour) stranded results in direct chats. Hold the
+      // turn open until follow-up text lands or a long idle cap.
+      const ackRe = /(begitu|sebentar|nanti (gue|gw|saya)|lagi (gw|gue|saya)|sedang|tunggu|proses dulu|on it|working on|will send|as soon as|let me check|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|\bbrowser\b|\bworking\b|\bsearching\b|\bthinking\b|\bchecking\b)/i;
+      if (isAsyncAgent && !job.followupSeen) {
+        if (!job.ackText && (ackRe.test(job.lastText) || statusBusy || domGenerating || activePostStream)) {
+          job.ackText = job.lastText;
+        } else if (job.ackText && job.lastText !== job.ackText && job.lastText.length > job.ackText.length + 20) {
+          job.followupSeen = true;
+        }
+      }
+      const asyncPending = isAsyncAgent && Boolean(job.ackText) && !job.followupSeen;
+      if (asyncPending && stableMs < 240000 && elapsedMs < 600000) {
+        return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
+      }
       const trimmedLines = job.lastText.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       const lastLine = trimmedLines.length ? trimmedLines[trimmedLines.length - 1] : '';
       const looksIncomplete =
@@ -586,7 +608,7 @@
     const timedOut = stillUnsent
       ? (elapsedMs >= 20000)
       : isAsyncAgent
-        ? (elapsedMs >= 95000)
+        ? (elapsedMs >= (job.ackText && !job.followupSeen ? 600000 : 180000))
         : (!isGenerating && elapsedMs >= 65000);
     if (timedOut) {
       cleanupJob();
