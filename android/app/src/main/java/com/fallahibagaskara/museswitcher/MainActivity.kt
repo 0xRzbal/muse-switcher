@@ -723,7 +723,10 @@ class MainActivity : Activity() {
         return col
     }
 
-    /** rzbal fork bottom navigation: floating Chat / Grup pill. */
+    private var lastNavGrup: Boolean? = null
+
+    /** rzbal fork bottom navigation: floating Chat / Grup pill with a
+     *  sliding gradient indicator, icons, and a running dot on Grup. */
     private fun bottomNav(grupActive: Boolean): View {
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -731,17 +734,61 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.bg)
             setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(12))
         }
-        val pill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = ui.rounded(ui.card, 24)
+        val pill = android.widget.FrameLayout(this).apply {
+            background = ui.rounded(ui.card, 28)
             setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         }
-        fun tab(label: String, active: Boolean, target: Screen): View {
-            val b = ui.button(if (active) "\u25CF $label" else label, primary = active) { show(target) }
-            return b
+        val indicator = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(ui.heroStart, ui.heroEnd)
+            ).apply { cornerRadius = ui.dp(22).toFloat() }
         }
-        pill.addView(tab("Chat", !grupActive, Screen.Dashboard), ui.lp(0, weight = 1f, end = 6))
-        pill.addView(tab("Grup", grupActive, Screen.Groups), ui.lp(0, weight = 1f))
+        pill.addView(indicator, android.widget.FrameLayout.LayoutParams(0, ui.match))
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun tab(glyph: String, label: String, active: Boolean, target: Screen, dot: Boolean): View {
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12))
+                isClickable = true
+                setOnClickListener {
+                    animate().scaleX(0.96f).scaleY(0.96f).setDuration(70)
+                        .withEndAction { animate().scaleX(1f).scaleY(1f).setDuration(120).start() }.start()
+                    show(target)
+                }
+            }
+            val color = if (active) android.graphics.Color.WHITE else ui.muted
+            cell.addView(ui.label(glyph, 16f, color))
+            cell.addView(ui.label(label, 14f, color, true), ui.lp(ui.wrap, start = 7))
+            if (dot) {
+                val d = View(this).apply { background = ui.rounded(0xFF30D158.toInt(), 5) }
+                cell.addView(d, ui.lp(ui.dp(8), ui.dp(8), start = 7))
+            }
+            return cell
+        }
+        tabs.addView(tab("\uD83D\uDCAC", "Chat", !grupActive, Screen.Dashboard, false),
+            ui.lp(0, weight = 1f))
+        tabs.addView(tab("\uD83D\uDC65", "Grup", grupActive, Screen.Groups,
+            engine.runningGroupId != null), ui.lp(0, weight = 1f))
+        pill.addView(tabs, android.widget.FrameLayout.LayoutParams(ui.match, ui.wrap))
+        pill.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val innerW = pill.width - pill.paddingLeft - pill.paddingRight
+            if (innerW <= 0) return@addOnLayoutChangeListener
+            val half = innerW / 2
+            val lp = indicator.layoutParams as android.widget.FrameLayout.LayoutParams
+            if (lp.width != half) { lp.width = half; indicator.layoutParams = lp }
+            val targetX = if (grupActive) half.toFloat() else 0f
+            val prev = lastNavGrup
+            if (prev != null && prev != grupActive) {
+                indicator.translationX = if (prev) half.toFloat() else 0f
+                indicator.animate().translationX(targetX).setDuration(260)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            } else {
+                indicator.translationX = targetX
+            }
+            lastNavGrup = grupActive
+        }
         outer.addView(pill, LinearLayout.LayoutParams(ui.match, ui.wrap))
         return outer
     }
