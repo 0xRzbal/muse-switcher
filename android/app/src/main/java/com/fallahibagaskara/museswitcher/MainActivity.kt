@@ -418,50 +418,96 @@ class MainActivity : Activity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val outgoing: View? = if (uiLayer.childCount > 0) uiLayer.getChildAt(0) else null
         uiLayer.removeAllViews()
-        // rzbal fork: two-tab shell (Chat / Grup) on the top-level screens.
-        // Tab roots are cached and reused while their data signature is
-        // unchanged. The signature is checked BEFORE building: building
-        // the screen and then discarding it on a cache hit still paid
-        // full construction (cards, bars, avatar loads) on every switch.
+        // rzbal fork: persistent two-tab shell. The bottom nav lives
+        // OUTSIDE the swapping content, so a tab switch animates only
+        // the content area (directional slide + fade) while the nav
+        // indicator glides once — no double-nav crossfade, no rebuild.
+        // Content views are cached by data signature, checked BEFORE
+        // building so a cache hit pays no construction cost.
         val tabSig: String? = when (s) {
             Screen.Dashboard -> currentDashboardSignature()
             Screen.Groups -> currentGroupsSignature()
             else -> null
         }
-        val tabHit = tabSig?.let { sig -> cachedTabRoots[s]?.takeIf { it.first == sig }?.second }
         val shown: View
-        if (tabHit != null) {
-            (tabHit.parent as? ViewGroup)?.removeView(tabHit)
-            uiLayer.addView(tabHit, FrameLayout.LayoutParams(ui.match, ui.match))
-            shown = tabHit
+        if (tabSig != null) {
+            if (tabShell == null) {
+                val shell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(ui.bg)
+                }
+                val content = android.widget.FrameLayout(this)
+                val navSlot = android.widget.FrameLayout(this)
+                shell.addView(content, LinearLayout.LayoutParams(ui.match, 0, 1f))
+                shell.addView(navSlot, LinearLayout.LayoutParams(ui.match, ui.wrap))
+                tabShell = shell; tabContent = content; tabNavSlot = navSlot
+            }
+            val shell = tabShell!!
+            val content = tabContent!!
+            val tabHit = cachedTabRoots[s]?.takeIf { it.first == tabSig }?.second
+            val contentView: View
+            if (tabHit != null) {
+                contentView = tabHit
+                (contentView.parent as? ViewGroup)?.removeView(contentView)
+            } else {
+                contentView = if (s == Screen.Dashboard) {
+                    dashboardSignature = currentDashboardSignature(); dashboardScreen()
+                } else groupsScreen()
+                cachedTabRoots[s] = tabSig to contentView
+            }
+            val outgoingContent: View? =
+                if (content.childCount > 0) content.getChildAt(0) else null
+            content.removeAllViews()
+            val wasTab = prevScreen == Screen.Dashboard || prevScreen == Screen.Groups
+            if (outgoingContent != null && outgoingContent !== contentView && wasTab) {
+                content.addView(outgoingContent, FrameLayout.LayoutParams(ui.match, ui.match))
+            }
+            content.addView(contentView, FrameLayout.LayoutParams(ui.match, ui.match))
+            tabNavSlot!!.removeAllViews()
+            tabNavSlot!!.addView(bottomNav(s == Screen.Groups),
+                FrameLayout.LayoutParams(ui.match, ui.wrap))
+            uiLayer.addView(shell, FrameLayout.LayoutParams(ui.match, ui.match))
+            shown = shell
+            // Directional slide: Grup enters from the right, Chat from
+            // the left; outgoing drifts the opposite way and fades.
+            val dir = if (s == Screen.Groups) 1f else -1f
+            val slide = ui.dp(36).toFloat()
+            val ease = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+            contentView.alpha = 0f
+            contentView.translationX = slide * dir
+            contentView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            contentView.animate().alpha(1f).translationX(0f)
+                .setDuration(230).setInterpolator(ease)
+                .withEndAction { contentView.setLayerType(View.LAYER_TYPE_NONE, null) }
+                .start()
+            if (outgoingContent != null && outgoingContent !== contentView &&
+                outgoingContent.parent === content
+            ) {
+                outgoingContent.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                outgoingContent.animate().alpha(0f).translationX(-slide * dir)
+                    .setDuration(230).setInterpolator(ease)
+                    .withEndAction {
+                        content.removeView(outgoingContent)
+                        outgoingContent.alpha = 1f
+                        outgoingContent.translationX = 0f
+                        outgoingContent.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }.start()
+            }
         } else {
             val view = when (s) {
-                Screen.Dashboard -> { dashboardSignature = currentDashboardSignature(); dashboardScreen() }
                 Screen.AddAccount -> addAccountScreen()
                 Screen.Manage -> manageScreen()
                 Screen.Tutorial -> tutorialScreen()
                 Screen.ProxyTutorial -> proxyTutorialScreen()
                 is Screen.Proxy -> proxyScreen(s.id)
-                Screen.Groups -> groupsScreen()
                 Screen.Settings -> settingsScreen()
                 is Screen.Account -> accountScreen(s.id)
                 is Screen.Thread -> threadScreen(s.groupId)
                 is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
+                else -> dashboardScreen()
             }
-            if (tabSig != null) {
-                val fresh = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setBackgroundColor(ui.bg)
-                }
-                fresh.addView(view, LinearLayout.LayoutParams(ui.match, 0, 1f))
-                fresh.addView(bottomNav(s == Screen.Groups))
-                cachedTabRoots[s] = tabSig to fresh
-                uiLayer.addView(fresh, FrameLayout.LayoutParams(ui.match, ui.match))
-                shown = fresh
-            } else {
-                uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
-                shown = view
-            }
+            uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
+            shown = view
         }
         // rzbal fork: gentle screen transitions (forward slides in,
         // back slides back, tab switches crossfade).
@@ -473,26 +519,12 @@ class MainActivity : Activity() {
             else -> ui.dp(28).toFloat()
         }
         val tabSwitch = topLevel && prevTop
-        shown.alpha = 0f
-        shown.translationX = if (tabSwitch) 0f else dx
-        shown.translationY = if (tabSwitch) 0f else ui.dp(6).toFloat()
-        shown.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        val ease = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
-        if (tabSwitch && outgoing != null && outgoing !== shown) {
-            // True crossfade: outgoing stays under the incoming screen
-            // and fades out while the new one fades in — no blank flash.
-            uiLayer.addView(outgoing, 0, FrameLayout.LayoutParams(ui.match, ui.match))
-            outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            outgoing.animate().alpha(0f).setDuration(240).setInterpolator(ease)
-                .withEndAction {
-                    uiLayer.removeView(outgoing)
-                    outgoing.alpha = 1f
-                    outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
-                }.start()
-            shown.animate().alpha(1f).setDuration(240).setInterpolator(ease)
-                .withEndAction { shown.setLayerType(View.LAYER_TYPE_NONE, null) }
-                .start()
-        } else {
+        if (!tabSwitch) {
+            shown.alpha = 0f
+            shown.translationX = dx
+            shown.translationY = ui.dp(6).toFloat()
+            shown.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            val ease = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
             shown.animate().alpha(1f).translationX(0f).translationY(0f)
                 .setDuration(220).setInterpolator(ease)
                 .withEndAction { shown.setLayerType(View.LAYER_TYPE_NONE, null) }
@@ -577,6 +609,9 @@ class MainActivity : Activity() {
 
     private var dashboardSignature: String = ""
     private var cachedTabRoots = HashMap<Screen, Pair<String, View>>()
+    private var tabShell: LinearLayout? = null
+    private var tabContent: android.widget.FrameLayout? = null
+    private var tabNavSlot: android.widget.FrameLayout? = null
 
     /** Coarse age bucket matching Ui.relativeTime granularity, so a
      *  cached card's "dicek X lalu" text and stale highlight refresh
