@@ -283,7 +283,7 @@ class WebViewManager(
             return ext in IMAGE_EXTENSIONS || ext in VIDEO_EXTENSIONS
         }
         /** Live manual-switch WebViews kept at most; group waves are protected. */
-        const val MAX_CACHED = 8
+        const val MAX_CACHED = 4
         /**
          * URLs queried for cookie export. getCookieInfo answers per URL, so
          * this is every muse.ai host/path the Mac/iOS code knows: home,

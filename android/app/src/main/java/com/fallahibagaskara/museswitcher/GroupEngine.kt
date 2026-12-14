@@ -45,39 +45,6 @@ class GroupEngine(
     var isRunning = false; private set
     var runningGroupId: String? = null; private set
 
-    /**
-     * Pre-warm member pages when the group thread opens, so a round
-     * starts on loaded pages instead of cold-loading 11 WebViews.
-     * Staggered to spread the load spike.
-     */
-    fun prewarm(groupId: String) {
-        val group = store.groups.firstOrNull { it.id == groupId } ?: return
-        scope.launch {
-            // Sequential, one page at a time: loading 11 WebViews at
-            // once froze the app (bal, 14 Dec). Each page loads, then
-            // pauses (timers frozen, zero idle cost); the round
-            // resumes it at job start, so starts stay instant.
-            for (member in group.members) {
-                val account = store.account(member.accountId) ?: continue
-                if (webViews.existing(account.id) != null) continue
-                val view = webViews.webView(account)
-                try { view.onResume() } catch (e: Exception) { }
-                if (mountedWebViews.none { it === view }) {
-                    mountedWebViews.add(view); onMountChanged?.invoke()
-                }
-                val deadline = System.currentTimeMillis() + 9000
-                while (System.currentTimeMillis() < deadline) {
-                    if (view.progress >= 100 && view.url != null) break
-                    delay(300)
-                }
-                if (!isAccountBusy(account.id)) {
-                    try { view.onPause() } catch (e: Exception) { }
-                }
-                delay(250)
-            }
-        }
-    }
-
     /** True while this account's page must stay live for a round. */
     fun isAccountBusy(accountId: String): Boolean {
         val gid = runningGroupId ?: return false
@@ -334,7 +301,7 @@ class GroupEngine(
     private suspend fun waitForStartSlot(id: String): Boolean {
         val now = System.currentTimeMillis()
         val startAt = maxOf(now, nextStartAllowed)
-        nextStartAllowed = startAt + 100
+        nextStartAllowed = startAt + 250
         if (startAt > now) delay(startAt - now)
         return alive(id)
     }
@@ -696,11 +663,8 @@ class GroupEngine(
         val deadline = System.currentTimeMillis() + POLL_DEADLINE_MS
         var silent = 0
         var lastRealText = ""
-        var lastChangeAt = System.currentTimeMillis()
         while (System.currentTimeMillis() < deadline) {
-            // Adaptive cadence: snappy while text streams, lazy while
-            // the page is quiet (11 members polling = real CPU).
-            delay(if (System.currentTimeMillis() - lastChangeAt < 4000) 800 else 1600)
+            delay(1200)
             if (!alive(id)) return Outcome.Cancelled
             val result = view.evalJson(pollJs)
             if (result == null) {
@@ -726,7 +690,6 @@ class GroupEngine(
                         ) { progressByMessage[messageId] = text; onUpdate() }
                     } else if (text.isNotEmpty() && text != lastRealText) {
                         lastRealText = text
-                        lastChangeAt = System.currentTimeMillis()
                         progressByMessage.remove(messageId)
                         updateMessage(id, groupId, messageId, false) { it.content = text }
                     }

@@ -871,12 +871,7 @@ class MainActivity : Activity() {
         val wanted = (engine.mountedWebViews + watched)
             .distinct().filter { it !== onScreen }
         val current = (0 until webLayer.childCount).map { webLayer.getChildAt(it) }
-        for (child in current) if (wanted.none { it === child }) {
-            webLayer.removeView(child)
-            // Perf: a page no longer mounted (round finished) pauses
-            // instead of idling at full speed behind the UI.
-            try { (child as? android.webkit.WebView)?.onPause() } catch (e: Exception) { }
-        }
+        for (child in current) if (wanted.none { it === child }) webLayer.removeView(child)
         for (view in wanted) {
             if (view.parent !== webLayer) {
                 (view.parent as? ViewGroup)?.removeView(view)
@@ -1949,7 +1944,6 @@ class MainActivity : Activity() {
     }
 
     private fun refreshLiveQuota() {
-        if (engine.isRunning) return // quota scrapes wait until the round ends
         // Only live WebViews, like iOS: the dashboard never opens pages itself.
         val live = webViews.liveIds()
         if (live.isEmpty()) {
