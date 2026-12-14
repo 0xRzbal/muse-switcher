@@ -95,7 +95,6 @@ class MainActivity : Activity() {
     private var threadModeRow: LinearLayout? = null
     private var threadActions: LinearLayout? = null
     private val chipTargets = mutableSetOf<String>()
-    private var chipAuto = false
     private var chipGroupId: String? = null
 
     private var pendingExport: String? = null
@@ -2487,7 +2486,7 @@ class MainActivity : Activity() {
     private fun threadScreen(groupId: String): View {
         val group = store.group(groupId) ?: return groupsScreen()
         if (chipGroupId != groupId) {
-            chipGroupId = groupId; chipTargets.clear(); chipAuto = false
+            chipGroupId = groupId; chipTargets.clear()
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(ui.bg)
@@ -2552,7 +2551,7 @@ class MainActivity : Activity() {
         messages.removeAllViews()
         if (group.messages.isEmpty()) {
             messages.addView(ui.mutedLabel(
-                "Belum ada ronde. Tulis prompt di bawah — tanpa mention terkirim ke semua; @nama memilih anggota, @Muse memilih akun dengan kuota tersehat."))
+                "Belum ada ronde. Tulis prompt di bawah — tanpa mention terkirim ke semua anggota; @nama memilih anggota tertentu."))
         }
         for (m in group.messages) {
             messages.addView(messageView(groupId, m))
@@ -2567,17 +2566,18 @@ class MainActivity : Activity() {
                 }, ui.lp(ui.wrap, end = 6))
             }
         }
-        // Chips: targets used only when the text names nobody (iOS rule).
+        // Chips: @all (no targets picked) or specific members. Targets are
+        // used only when the text names nobody.
         threadChips?.let { chips ->
             chips.removeAllViews()
-            chips.addView(ui.chip("@Muse auto", chipAuto) {
-                chipAuto = !chipAuto; if (chipAuto) chipTargets.clear(); updateThread(groupId)
+            chips.addView(ui.chip("@all", chipTargets.isEmpty()) {
+                chipTargets.clear(); updateThread(groupId)
             }, ui.lp(ui.wrap, end = 6))
             for (member in group.members) {
                 val acc = store.account(member.accountId) ?: continue
                 chips.addView(ui.chip(acc.name, acc.id in chipTargets) {
                     if (acc.id in chipTargets) chipTargets.remove(acc.id) else chipTargets.add(acc.id)
-                    chipAuto = false; updateThread(groupId)
+                    updateThread(groupId)
                 }, ui.lp(ui.wrap, end = 6))
             }
         }
@@ -2589,7 +2589,7 @@ class MainActivity : Activity() {
             } else {
                 actions.addView(ui.button("Send", primary = true) {
                     val text = threadComposer?.text?.toString() ?: ""
-                    val refusal = engine.send(groupId, text, chipTargets.toList(), chipAuto)
+                    val refusal = engine.send(groupId, text, chipTargets.toList())
                     if (refusal != null) alert("Not sent", refusal)
                     else {
                         threadComposer?.setText("")
@@ -2684,7 +2684,6 @@ class MainActivity : Activity() {
         head.addView(ui.label(m.senderName, 13f, ui.text, true))
         head.addView(ui.badge("Muse", true), ui.lp(ui.wrap, start = 6))
         m.stageLabel?.let { head.addView(ui.mutedLabel(" · $it", 11f)) }
-        if (m.autoRouted) head.addView(ui.mutedLabel(" · @Muse", 11f))
         head.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
         val statusColor = when (m.status) {
             GroupChatStatus.DONE -> ui.muted

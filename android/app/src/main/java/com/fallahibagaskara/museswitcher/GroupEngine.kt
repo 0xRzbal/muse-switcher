@@ -75,7 +75,7 @@ class GroupEngine(
     // ---- Public API ----
 
     /** Returns null when the round started, else an English refusal. */
-    fun send(groupId: String, text: String, chipTargetIds: List<String>, autoClaude: Boolean): String? {
+    fun send(groupId: String, text: String, chipTargetIds: List<String>): String? {
         if (isRunning) return "Another group chat round is still running. Wait for it to finish, or cancel it first."
         if (text.trim().isEmpty()) return "The message is empty."
         val group = store.group(groupId) ?: return "This group no longer exists."
@@ -93,12 +93,8 @@ class GroupEngine(
                     if (dispatch.none { it.first.account.id == id }) dispatch.add(hit to false)
                 }
             }
-            val wantsAuto = autoClaude || "muse" in parsed.channels
-            if (wantsAuto && dispatch.isEmpty()) {
-                val picked = pickAutoAccount(groupId, eligible, emptySet())
-                    ?: return "All Muse accounts in this group have exhausted their quota, based on the last quota reading, so @Muse has nobody to route to."
-                dispatch.add(picked to true)
-            }
+            // No @Muse auto-routing (removed at bal's request): a send with
+            // no explicit targets goes to every member, like the old app.
             if (dispatch.isEmpty()) eligible.forEach { dispatch.add(it to false) }
         }
 
