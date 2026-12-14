@@ -39,7 +39,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 95
-        versionName = "1.12.55"
+        versionName = "1.12.56"
         // rzbal fork: built-in relay proxy password (CI secret; empty in
         // public builds, where the relay presets simply stay unfilled).
         val relayPassword = System.getenv("RELAY_PROXY_PASSWORD") ?: ""

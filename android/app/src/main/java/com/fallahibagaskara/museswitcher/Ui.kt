@@ -284,6 +284,28 @@ class Ui(val activity: Activity) {
 
     /** Quota bar: remaining percent, filled with what is LEFT, colored
      *  like iOS (green > 30, orange > 10, red below). */
+    /** Mutable quota bar for in-place dashboard patching (no rebuild). */
+    inner class QuotaBarView(heightDp: Int) : View(activity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        var percent: Int = 0
+            private set
+        var barColor: Int = quotaColor(0)
+            private set
+        init { layoutParams = LinearLayout.LayoutParams(match, dp(heightDp)) }
+        fun setPercent(p: Int, color: Int) {
+            percent = p.coerceIn(0, 100); barColor = color; invalidate()
+        }
+        override fun onDraw(canvas: Canvas) {
+            val r = height / 2f
+            paint.color = line
+            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
+            if (percent <= 0) return
+            paint.color = barColor
+            val w = maxOf(height.toFloat(), width * percent / 100f)
+            canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
+        }
+    }
+
     fun quotaBar(remainingPercent: Int, heightDp: Int = 8, colorOverride: Int? = null, barKey: String = ""): View = object : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var shown = 0f

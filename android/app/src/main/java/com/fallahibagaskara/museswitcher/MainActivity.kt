@@ -787,23 +787,55 @@ class MainActivity : Activity() {
                 .append(acc.avatarUrl ?: "-").append(':')
                 .append(acc.colorHex).append(':')
                 .append(acc.email ?: "-").append(':')
-                .append(ageBucket(acc.lastOpenedAt ?: 0)).append('|')
+                .append('|')
             val q = store.quota[acc.id]
-            sb.append(q?.checkedAt ?: 0).append(':')
-                .append(ageBucket(q?.checkedAt ?: 0)).append(':')
-                .append(q?.planRemainingPercent ?: -1).append(':')
-                .append(q?.extraRemainingPercent ?: -1).append(':')
+            // Structural only: quota values patch in place (bal: the
+            // standby dashboard kept glitch-refreshing on every quota
+            // read). Rebuild only when card shape changes.
+            sb.append(if (q == null) 0 else 1).append(':')
+                .append(if (q?.planRemainingPercent != null) 1 else 0).append(':')
+                .append(if (q?.extraRemainingPercent != null) 1 else 0).append(':')
+                .append(if ((q?.planRemainingPercent ?: 100) <= 20) 1 else 0).append(':')
                 .append(q?.planLabel ?: "-").append(':')
-                .append(q?.extraLabel ?: "-").append(':')
-                .append(q?.planSubtext ?: "-").append(':')
-                .append(q?.extraValue ?: "-").append(':')
-                .append(webViews.quota.isRefreshing(acc.id)).append('|')
+                .append(q?.extraLabel ?: "-").append('|')
         }
         // The Grup tab dot reflects a running round; without this the
         // cached Chat root keeps a stale dot state across tab switches.
         sb.append(engine.runningGroupId ?: "-").append('|')
         sb.append(updateInfo?.version ?: "-")
         return sb.toString()
+    }
+
+    /** Quota values update in place — no rebuild, no glitch, scroll kept. */
+    private fun patchDashboardCards() {
+        for (acc in store.accounts) {
+            val refs = dashRefs[acc.id] ?: continue
+            val snap = store.quota[acc.id]
+            if (snap == null) {
+                refs.chevron.text = if (webViews.quota.isRefreshing(acc.id)) "…" else "›"
+                continue
+            }
+            val stale = System.currentTimeMillis() - snap.checkedAt > 30 * 60_000
+            val subtitle = listOfNotNull(
+                snap.planSubtext?.takeIf { it.isNotBlank() },
+                "dicek " + ui.relativeTime(snap.checkedAt)
+            ).joinToString(" · ")
+            if (refs.subtitle.text.toString() != subtitle) refs.subtitle.text = subtitle
+            refs.subtitle.setTextColor(if (stale) 0xFFFF9F0A.toInt() else ui.muted)
+            refs.chevron.text = if (webViews.quota.isRefreshing(acc.id)) "…" else "›"
+            snap.planRemainingPercent?.let { pct ->
+                refs.planPct?.let { it.text = "$pct%"; it.setTextColor(ui.quotaColor(pct)) }
+                refs.planBar?.setPercent(pct, ui.quotaColor(pct))
+            }
+            snap.extraRemainingPercent?.let { pct ->
+                refs.extraPct?.let { it.text = "$pct%"; it.setTextColor(ui.extraColor(pct)) }
+                refs.extraBar?.setPercent(pct, ui.extraColor(pct))
+                val tokens = snap.extraValue?.let {
+                    Regex("\\(([^)]+)\\)").find(it)?.groupValues?.get(1)
+                }
+                refs.extraLabel?.text = (snap.extraLabel ?: "Extra") + (tokens?.let { " · $it" } ?: "")
+            }
+        }
     }
 
     /** Streaming/quota updates: patch the thread in place, redraw simple screens. */
@@ -814,7 +846,11 @@ class MainActivity : Activity() {
                 val sig = currentDashboardSignature()
                 if (sig != dashboardSignature) {
                     dashboardSignature = sig
+                    val y = dashScroll?.scrollY ?: 0
                     show(Screen.Dashboard)
+                    dashScroll?.post { dashScroll?.scrollTo(0, y) }
+                } else {
+                    patchDashboardCards()
                 }
             }
             else -> { }
@@ -1083,6 +1119,18 @@ class MainActivity : Activity() {
             .start()
     }
 
+    private class DashRefs(
+        val subtitle: android.widget.TextView,
+        val chevron: android.widget.TextView,
+        val planPct: android.widget.TextView?,
+        val planBar: Ui.QuotaBarView?,
+        val extraPct: android.widget.TextView?,
+        val extraBar: Ui.QuotaBarView?,
+        val extraLabel: android.widget.TextView?
+    )
+    private val dashRefs = HashMap<String, DashRefs>()
+    private var dashScroll: android.widget.ScrollView? = null
+
     private fun dashboardScreen(): View {
         val col = ui.column()
         val n = store.accounts.size
@@ -1161,27 +1209,37 @@ class MainActivity : Activity() {
                     ).joinToString(" · ")
                     else -> acc.email ?: "Login"
                 }
-                names.addView(if (stale) ui.label(subtitle, 12f, 0xFFFF9F0A.toInt())
-                    else ui.mutedLabel(subtitle, 12f))
+                val subtitleView = if (stale) ui.label(subtitle, 12f, 0xFFFF9F0A.toInt())
+                    else ui.mutedLabel(subtitle, 12f)
+                names.addView(subtitleView)
                 r.addView(names, ui.lp(0, weight = 1f, start = 10))
-                r.addView(ui.mutedLabel(
-                    if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f))
+                val chevronView = ui.mutedLabel(
+                    if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f)
+                r.addView(chevronView)
                 inner.addView(r)
                 inner.addView(ui.spacer(8))
                 if (snap == null) {
+                    dashRefs[acc.id] = DashRefs(subtitleView, chevronView, null, null, null, null, null)
                     inner.addView(ui.mutedLabel(
                         if (webViews.quota.isRefreshing(acc.id)) "Memuat kuota…"
                         else "Buka akun untuk memuat kuota" +
                             (acc.lastOpenedAt?.let { " · terakhir dibuka " + ui.relativeTime(it) } ?: ""), 12f))
                 } else {
                     // Two bars: Free plan + Extra, both readable at a glance.
+                    var planPctView: android.widget.TextView? = null
+                    var planBarView: Ui.QuotaBarView? = null
+                    var extraPctView: android.widget.TextView? = null
+                    var extraBarView: Ui.QuotaBarView? = null
+                    var extraLabelView: android.widget.TextView? = null
                     snap.planRemainingPercent?.let { pct ->
                         val lr = ui.row()
                         lr.addView(ui.mutedLabel(snap.planLabel ?: "Free plan", 11f), ui.lp(0, weight = 1f))
-                        lr.addView(ui.label("$pct%", 12f, ui.quotaColor(pct), true))
+                        planPctView = ui.label("$pct%", 12f, ui.quotaColor(pct), true)
+                        lr.addView(planPctView)
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
-                        inner.addView(ui.quotaBar(pct, 7, barKey = acc.id + ":plan"))
+                        planBarView = ui.QuotaBarView(7).also { it.setPercent(pct, ui.quotaColor(pct)) }
+                        inner.addView(planBarView)
                     }
                     snap.extraRemainingPercent?.let { pct ->
                         inner.addView(ui.spacer(7))
@@ -1189,14 +1247,17 @@ class MainActivity : Activity() {
                             Regex("\\(([^)]+)\\)").find(it)?.groupValues?.get(1)
                         }
                         val lr = ui.row()
-                        lr.addView(ui.mutedLabel(
-                            (snap.extraLabel ?: "Extra") + (tokens?.let { " · $it" } ?: ""), 11f),
-                            ui.lp(0, weight = 1f))
-                        lr.addView(ui.label("$pct%", 12f, ui.extraColor(pct), true))
+                        extraLabelView = ui.mutedLabel(
+                            (snap.extraLabel ?: "Extra") + (tokens?.let { " · $it" } ?: ""), 11f)
+                        lr.addView(extraLabelView, ui.lp(0, weight = 1f))
+                        extraPctView = ui.label("$pct%", 12f, ui.extraColor(pct), true)
+                        lr.addView(extraPctView)
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
-                        inner.addView(ui.quotaBar(pct, 5, ui.extraColor(pct), acc.id + ":extra"))
+                        extraBarView = ui.QuotaBarView(5).also { it.setPercent(pct, ui.extraColor(pct)) }
+                        inner.addView(extraBarView)
                     }
+                    dashRefs[acc.id] = DashRefs(subtitleView, chevronView, planPctView, planBarView, extraPctView, extraBarView, extraLabelView)
 
                 }
                 val striped = ui.row()
@@ -1217,7 +1278,9 @@ class MainActivity : Activity() {
         val refresh = androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this)
         refresh.setColorSchemeColors(ui.accent)
         refresh.setProgressBackgroundColorSchemeColor(ui.card)
-        refresh.addView(ui.scroll(page))
+        val scroller = ui.scroll(page)
+        dashScroll = scroller
+        refresh.addView(scroller)
         refresh.setOnRefreshListener {
             refreshLiveQuota()
             // Stop the spinner once quota checks settle (max ~20s).
