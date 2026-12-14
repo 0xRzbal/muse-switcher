@@ -1939,6 +1939,12 @@ class MainActivity : Activity() {
         col.addView(enabledCheck)
         col.addView(ui.spacer(12))
 
+        val hostInput = ui.input("Host", existing?.host ?: "")
+        val portInput = ui.input(
+            "Port", existing?.let { it.port.toString() } ?: "")
+        portInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        val userInput = ui.input("Username", existing?.username ?: "")
+        val passInput = ui.input("Password")
         val typeRow = ui.row()
         lateinit var httpChip: android.widget.Button
         lateinit var socksChip: android.widget.Button
@@ -1971,12 +1977,6 @@ class MainActivity : Activity() {
         col.addView(typeRow)
         col.addView(ui.spacer(12))
 
-        val hostInput = ui.input("Host", existing?.host ?: "")
-        val portInput = ui.input(
-            "Port", existing?.let { it.port.toString() } ?: "")
-        portInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        val userInput = ui.input("Username", existing?.username ?: "")
-        val passInput = ui.input("Password")
         col.addView(hostInput); col.addView(ui.spacer(10))
         col.addView(portInput); col.addView(ui.spacer(10))
         col.addView(userInput); col.addView(ui.spacer(10))
