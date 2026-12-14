@@ -34,7 +34,7 @@ class GroupEngine(
     private val onUpdate: () -> Unit
 ) {
     companion object {
-        const val MAX_CONCURRENT = 3
+        const val MAX_CONCURRENT = 10
         private const val POLL_DEADLINE_MS = 660_000L
         private const val COOLDOWN_MS = 120_000L
         private const val STICKY_MAX_USED = 85
@@ -282,7 +282,7 @@ class GroupEngine(
     private suspend fun waitForStartSlot(id: String): Boolean {
         val now = System.currentTimeMillis()
         val startAt = maxOf(now, nextStartAllowed)
-        nextStartAllowed = startAt + 800
+        nextStartAllowed = startAt + 250
         if (startAt > now) delay(startAt - now)
         return alive(id)
     }

@@ -473,12 +473,12 @@
       if (ackHold && stableFast < 240000 && elapsedFast < 600000) {
         return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
       }
-      if (!ackHold && stableFast >= 9000) {
+      if (!ackHold && stableFast >= 5000) {
         if (job.observer) { try { job.observer.disconnect(); } catch (_) {} }
         delete window.__museGroupJobs[jobId];
         return JSON.stringify({ state: 'done', text: job.lastText, error: '' });
       }
-      if (stableFast < 9000) {
+      if (stableFast < 5000) {
         return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
       }
     }
@@ -604,7 +604,9 @@
     const stableMs = now - (job.lastChangedAt || job.startedAt);
     const elapsedMs = now - job.startedAt;
     const recentDomMut = Boolean(job.lastDomMutAt && (now - job.lastDomMutAt) < (isAsyncAgent ? 2500 : 1200));
-    const effectiveGenerating = isGenerating || recentDomMut;
+    // Text stability beats DOM noise: busy pages mutate constantly
+    // (clocks, animations) without the reply changing.
+    const effectiveGenerating = isGenerating || (recentDomMut && stableMs < 6000);
 
     if (job.lastText) {
       // rzbal async follow-up: an ack ("lagi dibuka…", "Browser
@@ -614,7 +616,7 @@
       // turn open until follow-up text lands or a long idle cap.
       const ackRe = /(begitu|sebentar|nanti (gue|gw|saya)|lagi (gw|gue|saya)|sedang|tunggu|proses dulu|on it|working on|will send|as soon as|let me check|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|\bbrowser\b|\bworking\b|\bsearching\b|\bthinking\b|\bchecking\b)/i;
       if (isAsyncAgent && !job.followupSeen) {
-        if (!job.ackText && (ackRe.test(job.lastText) || statusBusy || domGenerating || activePostStream)) {
+        if (!job.ackText && ackRe.test(job.lastText)) {
           job.ackText = job.lastText;
         } else if (job.ackText && job.lastText !== job.ackText && job.lastText.length > job.ackText.length + 20) {
           job.followupSeen = true;
@@ -630,7 +632,7 @@
         (job.lastText.length < 24 && !/[。！？.!?]$/.test(job.lastText))
         || /(?:[:：\-—*•]|^(?:#{1,6}\s+|\d+[.、]\s*)[^\n。！？.!?]{1,28})$/.test(lastLine);
       const neededStableMs = isAsyncAgent
-        ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 6000 : 4500))
+        ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 4000 : 3000))
         : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
       const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
       const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
