@@ -463,9 +463,11 @@ class MainActivity : Activity() {
                 content.addView(outgoingContent, FrameLayout.LayoutParams(ui.match, ui.match))
             }
             content.addView(contentView, FrameLayout.LayoutParams(ui.match, ui.match))
-            tabNavSlot!!.removeAllViews()
-            tabNavSlot!!.addView(bottomNav(s == Screen.Groups),
-                FrameLayout.LayoutParams(ui.match, ui.wrap))
+            if (tabNavSlot!!.childCount == 0) {
+                tabNavSlot!!.addView(buildNav(),
+                    FrameLayout.LayoutParams(ui.match, ui.wrap))
+            }
+            updateNav(s == Screen.Groups)
             uiLayer.addView(shell, FrameLayout.LayoutParams(ui.match, ui.match))
             shown = shell
             // Directional slide: Grup enters from the right, Chat from
@@ -854,7 +856,20 @@ class MainActivity : Activity() {
 
     /** rzbal fork bottom navigation: floating Chat / Grup pill with a
      *  sliding gradient indicator, icons, and a running dot on Grup. */
-    private fun bottomNav(grupActive: Boolean): View {
+    // Persistent bottom nav: built once, state updated in place.
+    // (Rebuilding it per switch made the indicator snap mid-animation:
+    // the layout listener re-fired after the width change and reset
+    // translationX, killing the glide.)
+    private var navIndicator: View? = null
+    private var navChatGlyph: TextView? = null
+    private var navChatLabel: TextView? = null
+    private var navGrupGlyph: TextView? = null
+    private var navGrupLabel: TextView? = null
+    private var navGrupDot: View? = null
+    private var navGrupActive: Boolean = false
+    private var navHalf: Int = 0
+
+    private fun buildNav(): View {
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -871,20 +886,19 @@ class MainActivity : Activity() {
                 intArrayOf(ui.heroStart, ui.heroEnd)
             ).apply { cornerRadius = ui.dp(22).toFloat() }
         }
+        navIndicator = indicator
         pill.addView(indicator, android.widget.FrameLayout.LayoutParams(0, ui.dp(48)).apply {
             gravity = Gravity.CENTER_VERTICAL
         })
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun tab(glyph: String, label: String, active: Boolean, target: Screen, dot: Boolean): View {
+        fun tab(glyph: String, label: String, target: Screen, isGrup: Boolean): View {
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
                 setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12))
                 isClickable = true
                 setOnClickListener {
-                    // Active tab is inert; rapid repeat taps are swallowed
-                    // so the screen never rebuilds mid-transition.
-                    if (active) return@setOnClickListener
+                    if (navGrupActive == isGrup) return@setOnClickListener
                     val now = android.os.SystemClock.uptimeMillis()
                     if (now - lastNavTapAt < 350) return@setOnClickListener
                     lastNavTapAt = now
@@ -893,41 +907,59 @@ class MainActivity : Activity() {
                     show(target)
                 }
             }
-            val color = if (active) android.graphics.Color.WHITE else ui.muted
-            cell.addView(ui.label(glyph, 16f, color))
-            cell.addView(ui.label(label, 14f, color, true), ui.lp(ui.wrap, start = 7))
-            if (dot) {
-                val d = View(this).apply { background = ui.rounded(0xFF30D158.toInt(), 5) }
+            val g = ui.label(glyph, 16f, ui.muted)
+            val l = ui.label(label, 14f, ui.muted, true)
+            cell.addView(g)
+            cell.addView(l, ui.lp(ui.wrap, start = 7))
+            if (isGrup) {
+                navGrupGlyph = g; navGrupLabel = l
+                val d = View(this).apply {
+                    background = ui.rounded(0xFF30D158.toInt(), 5)
+                    visibility = View.GONE
+                }
+                navGrupDot = d
                 cell.addView(d, ui.lp(ui.dp(8), ui.dp(8), start = 7))
+            } else {
+                navChatGlyph = g; navChatLabel = l
             }
             return cell
         }
-        tabs.addView(tab("\uD83D\uDCAC", "Chat", !grupActive, Screen.Dashboard, false),
-            ui.lp(0, weight = 1f))
-        tabs.addView(tab("\uD83D\uDC65", "Grup", grupActive, Screen.Groups,
-            engine.runningGroupId != null), ui.lp(0, weight = 1f))
+        tabs.addView(tab("\uD83D\uDCAC", "Chat", Screen.Dashboard, false), ui.lp(0, weight = 1f))
+        tabs.addView(tab("\uD83D\uDC65", "Grup", Screen.Groups, true), ui.lp(0, weight = 1f))
         pill.addView(tabs, android.widget.FrameLayout.LayoutParams(ui.match, ui.dp(48)).apply {
             gravity = Gravity.CENTER_VERTICAL
         })
+        // Size the indicator once; never touch translationX here again.
         pill.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val innerW = pill.width - pill.paddingLeft - pill.paddingRight
             if (innerW <= 0) return@addOnLayoutChangeListener
             val half = innerW / 2
+            if (half == navHalf) return@addOnLayoutChangeListener
+            val first = navHalf == 0
+            navHalf = half
             val lp = indicator.layoutParams as android.widget.FrameLayout.LayoutParams
-            if (lp.width != half) { lp.width = half; indicator.layoutParams = lp }
-            val targetX = if (grupActive) half.toFloat() else 0f
-            val prev = lastNavGrup
-            if (prev != null && prev != grupActive) {
-                indicator.translationX = if (prev) half.toFloat() else 0f
-                indicator.animate().translationX(targetX).setDuration(260)
-                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
-            } else {
-                indicator.translationX = targetX
-            }
-            lastNavGrup = grupActive
+            lp.width = half; indicator.layoutParams = lp
+            if (first) indicator.translationX = if (navGrupActive) half.toFloat() else 0f
         }
         outer.addView(pill, LinearLayout.LayoutParams(ui.match, ui.dp(60)))
         return outer
+    }
+
+    private fun updateNav(grupActive: Boolean) {
+        navGrupActive = grupActive
+        val white = android.graphics.Color.WHITE
+        navChatGlyph?.setTextColor(if (!grupActive) white else ui.muted)
+        navChatLabel?.setTextColor(if (!grupActive) white else ui.muted)
+        navGrupGlyph?.setTextColor(if (grupActive) white else ui.muted)
+        navGrupLabel?.setTextColor(if (grupActive) white else ui.muted)
+        navGrupDot?.visibility = if (engine.runningGroupId != null) View.VISIBLE else View.GONE
+        val ind = navIndicator ?: return
+        if (navHalf <= 0) return
+        ind.animate().cancel()
+        ind.animate().translationX(if (grupActive) navHalf.toFloat() else 0f)
+            .setDuration(240)
+            .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
+            .start()
     }
 
     private fun dashboardScreen(): View {
