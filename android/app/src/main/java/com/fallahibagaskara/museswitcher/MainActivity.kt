@@ -2499,9 +2499,9 @@ class MainActivity : Activity() {
         val titles = ui.column()
         titles.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true))
         titles.addView(ui.mutedLabel(
-            "${group.workflowMode.label} · ${group.members.count { store.account(it.accountId) != null }} members · max ${GroupEngine.MAX_CONCURRENT} at once", 11f))
+            "${group.members.count { store.account(it.accountId) != null }} anggota", 11f))
         bar.addView(titles, ui.lp(0, weight = 1f))
-        bar.addView(ui.button("+ Anggota") { memberPickerDialog(groupId) }, ui.lp(ui.wrap))
+        bar.addView(ui.button("\u22EF") { groupMenuDialog(groupId) }, ui.lp(ui.wrap))
         col.addView(bar)
 
         val messages = ui.column()
@@ -2511,10 +2511,6 @@ class MainActivity : Activity() {
         threadScroll = scroll
         col.addView(scroll, LinearLayout.LayoutParams(ui.match, 0, 1f))
 
-        val modeRow = ui.row()
-        modeRow.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(0))
-        threadModeRow = modeRow
-        col.addView(modeRow)
         val chips = ui.row()
         threadChips = chips
         val chipScroll = HorizontalScrollView(this).apply {
@@ -2557,15 +2553,6 @@ class MainActivity : Activity() {
             messages.addView(messageView(groupId, m))
             messages.addView(ui.spacer(10))
         }
-        threadModeRow?.let { row ->
-            row.removeAllViews()
-            row.addView(ui.mutedLabel("Mode  "), ui.lp(ui.wrap))
-            for (m in GroupWorkflowMode.values()) {
-                row.addView(ui.chip(m.label, group.workflowMode == m) {
-                    group.workflowMode = m; store.saveGroups(); updateThread(groupId)
-                }, ui.lp(ui.wrap, end = 6))
-            }
-        }
         // Chips: @all (no targets picked) or specific members. Targets are
         // used only when the text names nobody.
         threadChips?.let { chips ->
@@ -2584,10 +2571,10 @@ class MainActivity : Activity() {
         threadActions?.let { actions ->
             actions.removeAllViews()
             if (engine.isRunning) {
-                actions.addView(ui.button("Cancel round", dangerBtn = true) { engine.cancel() },
+                actions.addView(ui.button("Batalkan ronde", dangerBtn = true) { engine.cancel() },
                     ui.lp(0, weight = 1f))
             } else {
-                actions.addView(ui.button("Send", primary = true) {
+                actions.addView(ui.button("Kirim", primary = true) {
                     val text = threadComposer?.text?.toString() ?: ""
                     val refusal = engine.send(groupId, text, chipTargets.toList())
                     if (refusal != null) alert("Not sent", refusal)
@@ -2601,6 +2588,47 @@ class MainActivity : Activity() {
         if (scrollToBottom || engine.isRunning) {
             threadScroll?.post { threadScroll?.fullScroll(View.FOCUS_DOWN) }
         }
+    }
+
+    private fun groupMenuDialog(groupId: String) {
+        val group = store.group(groupId) ?: return
+        val col = ui.column()
+        col.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(8))
+        col.addView(ui.label(group.name.ifEmpty { "Group" }, 18f, ui.text, true))
+        col.addView(ui.spacer(10))
+        lateinit var dialog: AlertDialog
+        col.addView(ui.mutedLabel("Mode: ${group.workflowMode.label}", 12f))
+        val modeRow = ui.row()
+        for (m in GroupWorkflowMode.values()) {
+            modeRow.addView(ui.chip(m.label, group.workflowMode == m) {
+                group.workflowMode = m; store.saveGroups(); dialog.dismiss(); show(Screen.Thread(groupId))
+            }, ui.lp(ui.wrap, end = 6))
+        }
+        col.addView(modeRow)
+        col.addView(ui.spacer(10))
+        col.addView(ui.button("Anggota grup") { dialog.dismiss(); memberPickerDialog(groupId) })
+        col.addView(ui.spacer(6))
+        col.addView(ui.button("Ganti nama grup") {
+            dialog.dismiss()
+            val input = ui.input("Nama grup", group.name)
+            AlertDialog.Builder(this).setTitle("Ganti nama grup").setView(input)
+                .setPositiveButton("Simpan") { _, _ ->
+                    group.name = input.text.toString().trim().ifEmpty { "Group" }
+                    store.saveGroups(); show(Screen.Thread(groupId))
+                }
+                .setNegativeButton("Batal", null).show()
+        })
+        col.addView(ui.spacer(6))
+        col.addView(ui.button("Hapus grup", dangerBtn = true) {
+            dialog.dismiss()
+            confirm("Hapus grup ini?", "Grup dan riwayat pesannya dihapus dari app ini. Chat di akun Muse tidak terpengaruh.", "Hapus") {
+                store.groups.remove(group); store.saveGroups(); show(Screen.Groups)
+            }
+        })
+        col.addView(ui.spacer(6))
+        col.addView(ui.button("Tutup") { dialog.dismiss() })
+        dialog = AlertDialog.Builder(this).setView(col).create()
+        dialog.show()
     }
 
     // Member picker: the only group "setting". Creating a group is

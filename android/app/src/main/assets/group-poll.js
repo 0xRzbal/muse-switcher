@@ -584,6 +584,18 @@
     if (statusBusy) domGenerating = true;
     const isGenerating = domGenerating || netGenerating;
 
+    // rzbal chrome guard: sidebar/home UI text (Recent spaces,
+    // file lists) must never pose as a reply. Reject candidates
+    // carrying page-chrome markers or shaped like a UI list.
+    if (candidateText) {
+      const chromeHits = [/all spaces/i, /no recent activity/i, /\.html\b/i, /^recent$/im, /space·/i, /new chat/i, /search chats/i]
+        .filter((re) => re.test(candidateText)).length;
+      const lines = candidateText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const listLike = lines.length >= 5 && candidateText.length < 400
+        && lines.filter((l) => l.length < 45).length >= lines.length * 0.8
+        && !lines.some((l) => /[.!?…:]$/.test(l));
+      if (chromeHits >= 2 || listLike) candidateText = '';
+    }
     if (candidateText && candidateText !== job.lastText) {
       job.lastText = candidateText;
       job.lastChangedAt = now;

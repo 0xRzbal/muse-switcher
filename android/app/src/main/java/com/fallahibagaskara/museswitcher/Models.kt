@@ -489,9 +489,9 @@ data class QuotaSnapshot(
 // ---- Group chat models (iOS GroupChatModels.swift) ----
 
 enum class GroupChatStatus(val label: String) {
-    QUEUED("Queued"), PREPARING("Preparing"), SENDING("Sending"),
-    WAITING("Waiting for reply"), DONE("Done"), FAILED("Failed"),
-    NEEDS_LOGIN("Needs sign-in"), TIMED_OUT("Timed out"), CANCELLED("Cancelled");
+    QUEUED("Antre"), PREPARING("Menyiapkan"), SENDING("Mengirim"),
+    WAITING("Menunggu balasan"), DONE("Selesai"), FAILED("Gagal"),
+    NEEDS_LOGIN("Perlu login"), TIMED_OUT("Kedaluwarsa"), CANCELLED("Dibatalkan");
 
     val isTerminal: Boolean
         get() = this == DONE || this == FAILED || this == NEEDS_LOGIN ||
