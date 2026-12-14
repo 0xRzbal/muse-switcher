@@ -45,6 +45,27 @@ class GroupEngine(
     var isRunning = false; private set
     var runningGroupId: String? = null; private set
 
+    /**
+     * Pre-warm member pages when the group thread opens, so a round
+     * starts on loaded pages instead of cold-loading 11 WebViews.
+     * Staggered to spread the load spike.
+     */
+    fun prewarm(groupId: String) {
+        val group = store.groups.firstOrNull { it.id == groupId } ?: return
+        scope.launch {
+            for (member in group.members) {
+                val account = store.account(member.accountId) ?: continue
+                if (webViews.existing(account.id) != null) continue
+                val view = webViews.webView(account)
+                try { view.onResume() } catch (e: Exception) { }
+                if (mountedWebViews.none { it === view }) {
+                    mountedWebViews.add(view); onMountChanged?.invoke()
+                }
+                delay(150)
+            }
+        }
+    }
+
     /** True while this account's page must stay live for a round. */
     fun isAccountBusy(accountId: String): Boolean {
         val gid = runningGroupId ?: return false
@@ -301,7 +322,7 @@ class GroupEngine(
     private suspend fun waitForStartSlot(id: String): Boolean {
         val now = System.currentTimeMillis()
         val startAt = maxOf(now, nextStartAllowed)
-        nextStartAllowed = startAt + 250
+        nextStartAllowed = startAt + 100
         if (startAt > now) delay(startAt - now)
         return alive(id)
     }

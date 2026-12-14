@@ -2980,6 +2980,7 @@ class MainActivity : Activity() {
     }
 
     private fun threadScreen(groupId: String): View {
+        engine.prewarm(groupId)
         val group = store.group(groupId) ?: return groupsScreen()
         if (chipGroupId != groupId) {
             chipGroupId = groupId; chipTargets.clear()

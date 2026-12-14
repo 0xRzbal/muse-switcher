@@ -656,9 +656,15 @@
       const looksIncomplete =
         (job.lastText.length < 24 && !/[。！？.!?]$/.test(job.lastText))
         || /(?:[:：\-—*•]|^(?:#{1,6}\s+|\d+[.、]\s*)[^\n。！？.!?]{1,28})$/.test(lastLine);
-      const neededStableMs = isAsyncAgent
-        ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 4000 : 3000))
-        : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
+      // Fast settle (1.12.62): generation signals fully off + a 2xx
+      // chat POST on record means the turn is over; 1.5s of text
+      // stability is enough. Ack-hold above still guards follow-ups.
+      const fastSettle = okPostEarly && !effectiveGenerating && !isGenerating && !domGenerating;
+      const neededStableMs = fastSettle && !looksIncomplete
+        ? 1500
+        : isAsyncAgent
+          ? (looksIncomplete ? 9000 : (job.lastText.length < 40 ? 4000 : 3000))
+          : (looksIncomplete ? 3600 : (job.lastText.length < 24 ? 1800 : 1400));
       const quietFallbackMs = Math.max(neededStableMs + 1500, isAsyncAgent ? 7500 : 4200);
       const noDomFallbackMs = Math.max(neededStableMs + 2000, isAsyncAgent ? 9000 : 4800);
       const hardStableCapMs = isAsyncAgent ? 30000 : 22000;
