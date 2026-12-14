@@ -628,6 +628,7 @@ class MainActivity : Activity() {
         hostLabel.setOnClickListener { copyLink() }
         hostLabel.setOnLongClickListener { copyLink(); true }
         bar.addView(hostLabel, ui.lp(0, weight = 1f))
+        bar.addView(ui.button("\u21BB") { activePopupView?.reload() }, ui.lp(ui.dp(46), end = 8))
         bar.addView(ui.button("Copy link") { copyLink() }, ui.lp(ui.wrap, end = 8))
         bar.addView(ui.button("Close") { webViews.closePopup(accountId) }, ui.lp(ui.wrap))
 
