@@ -2088,32 +2088,12 @@ class MainActivity : Activity() {
         val col = ui.column()
         col.addView(header("Kelola akun") { show(Screen.Dashboard) })
         col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel("Ganti nama, atur proxy/relay, urutan, dan auto-approve per akun. Hapus akun hanya menghapus sesi di HP ini — akun Muse-nya tetap utuh.", 12f))
-        col.addView(ui.spacer(12))
-        val top = ui.row()
-        top.addView(ui.button(if (manageSelected.size == store.accounts.size && store.accounts.isNotEmpty()) "Batal pilih" else "Pilih semua") {
-            manageSelected = if (manageSelected.size == store.accounts.size) mutableSetOf()
-            else store.accounts.map { it.id }.toMutableSet()
-            show(Screen.Manage)
-        }, ui.lp(0, weight = 1f, end = 8))
-        top.addView(ui.button("Hapus terpilih (${manageSelected.size})", dangerBtn = true) {
-            if (manageSelected.isEmpty()) { toast("Centang minimal satu akun dulu."); return@button }
-            val names = store.accounts.filter { it.id in manageSelected }.joinToString(", ") { it.name }
-            confirm("Hapus ${manageSelected.size} akun?",
-                "$names\n\nSesi tersimpan di HP ini dihapus. Akun Muse dan chat-nya tetap ada. Tidak bisa dibatalkan.",
-                "Hapus") { deleteAccounts(manageSelected.toSet()) }
-        }, ui.lp(0, weight = 1f))
-        col.addView(top)
+        col.addView(ui.mutedLabel("Ganti nama, atur proxy, urutan, dan auto-approve per akun.", 12f))
         col.addView(ui.spacer(12))
 
         store.accounts.forEachIndexed { index, acc ->
             val inner = ui.column()
             val r = ui.row()
-            val box = ui.check("", acc.id in manageSelected)
-            box.setOnCheckedChangeListener { _, checked ->
-                if (checked) manageSelected.add(acc.id) else manageSelected.remove(acc.id)
-            }
-            r.addView(box)
             r.addView(ui.accountAvatar(acc, 36))
             val nameCol = ui.column()
             nameCol.addView(ui.label(acc.name, 15f, ui.text, true))
@@ -2135,12 +2115,7 @@ class MainActivity : Activity() {
                 else "\uD83D\uDEE1 Mati \u203A",
                 primary = acc.autoApprove
             ) { toggleAutoApprove(acc) }, ui.lp(0, weight = 1.4f, end = 6))
-            acts.addView(ui.button("Nama") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 6))
-            acts.addView(ui.button("Hapus", dangerBtn = true) {
-                confirm("Hapus ${acc.name}?",
-                    "Sesi tersimpan di HP ini dihapus. Akun Muse-nya tetap ada.",
-                    "Hapus") { deleteAccounts(setOf(acc.id)) }
-            }, ui.lp(0, weight = 1f))
+            acts.addView(ui.button("Nama") { renameAccount(acc) }, ui.lp(0, weight = 1f))
             inner.addView(acts)
             col.addView(ui.compactCard(inner))
             col.addView(ui.spacer(8))
