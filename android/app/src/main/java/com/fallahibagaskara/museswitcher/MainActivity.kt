@@ -1327,9 +1327,8 @@ class MainActivity : Activity() {
         aaInner.addView(ui.mutedLabel(
             "Di chat Muse sering muncul kartu persetujuan \u201CAllow / Approve\u201D. " +
                 "Kalau auto-approve aktif, app yang ngeklik tombol itu buat kamu.\n\n" +
-                "\u2022 Filtered — kartu biasa diklik otomatis; kartu bahaya (pembayaran, kirim " +
-                "email/pesan ke orang, hapus, password, \u201CAlways allow\u201D) tetap nunggu kamu.\n" +
-                "\u2022 Full — semua kartu Allow/Approve diklik, termasuk pembayaran/hapus/password. " +
+                "Sekali ketuk tombol \uD83D\uDEE1 di Kelola akun = FULL aktif; ketuk lagi = mati. " +
+                "FULL mengklik semua kartu Allow/Approve, termasuk pembayaran/hapus/password. " +
                 "Cuma \u201CAlways allow\u201D yang nggak pernah diklik.", 13f))
         aaInner.addView(ui.spacer(10))
         aaInner.addView(ui.label("Status per akun", 14f, ui.text, true))
@@ -2255,69 +2254,25 @@ class MainActivity : Activity() {
         return ui.scroll(page)
     }
 
+    // One-tap toggle (bal, 14 Dec 23:16): tap = Full on, tap again =
+    // off. No Filtered/Full chooser dialog anymore.
     private fun toggleAutoApprove(acc: MuseAccount) {
-        val body = ui.column()
-        body.addView(ui.label("Auto-approve — ${acc.name}", 18f, ui.text, true))
-        body.addView(ui.spacer(4))
-        body.addView(ui.label(
-            if (acc.autoApprove) "Status sekarang: AKTIF (${acc.autoApproveModeLabel})"
-            else "Status sekarang: MATI",
-            14f, if (acc.autoApprove) 0xFF30D158.toInt() else ui.muted, true))
-        body.addView(ui.spacer(8))
-        body.addView(ui.mutedLabel(
-            "Filtered: tombol \u201CAllow\u201D sekali-pakai diklik otomatis, termasuk publish/post/upload/jadwal. " +
-            "Pembayaran, kirim email/pesan ke orang, kartu hapus, password/keamanan, \u201CAlways allow\u201D, " +
-            "dan yang ambigu tetap manual.\n\n" +
-            "Full: SEMUA kartu Allow/Approve standar diklik otomatis, apa pun tugasnya — termasuk pembayaran, " +
-            "hapus, dan password. Hanya \u201CAlways allow\u201D yang tidak pernah diklik. Full berbahaya; " +
-            "pilih hanya kalau memang itu yang diinginkan. Deteksinya berbasis teks dan tidak bisa sempurna.", 13f))
-        body.addView(ui.spacer(14))
-        lateinit var dialog: AlertDialog
-        fun apply(mode: Int) {
-            when (mode) {
-                2 -> {
-                    acc.autoApprove = false
-                    acc.autoApproveFull = false
-                    store.saveAccounts()
-                    webViews.applyAutoApprove(acc.id, false)
-                    toast("Auto-approve mati untuk ${acc.name}.")
-                }
-                else -> {
-                    acc.autoApprove = true
-                    acc.autoApproveFull = mode == 1
-                    store.saveAccounts()
-                    webViews.applyAutoApprove(acc.id, true, acc.autoApproveFull)
-                    toast("Auto-approve ${acc.autoApproveModeLabel} untuk ${acc.name}.")
-                }
-            }
-            refreshAutoApproveWatch()
-            dialog.dismiss()
-            show(Screen.Manage)
-        }
-        val curFiltered = acc.autoApprove && !acc.autoApproveFull
-        val curFull = acc.autoApprove && acc.autoApproveFull
-        body.addView(ui.button(
-            (if (curFiltered) "\u2713 " else "") + "Filtered — kartu bahaya tetap manual",
-            primary = curFiltered) { apply(0) }, ui.lp(ui.match))
-        body.addView(ui.spacer(8))
-        body.addView(ui.button(
-            (if (curFull) "\u2713 " else "") + "Full — izinkan semua",
-            primary = curFull) { apply(1) }, ui.lp(ui.match))
         if (acc.autoApprove) {
-            body.addView(ui.spacer(8))
-            body.addView(ui.button("Matikan auto-approve", dangerBtn = true) { apply(2) }, ui.lp(ui.match))
+            acc.autoApprove = false
+            acc.autoApproveFull = false
+            store.saveAccounts()
+            webViews.applyAutoApprove(acc.id, false)
+            toast("Auto-approve mati untuk ${acc.name}.")
+        } else {
+            acc.autoApprove = true
+            acc.autoApproveFull = true
+            store.saveAccounts()
+            webViews.applyAutoApprove(acc.id, true, true)
+            toast("Auto-approve FULL untuk ${acc.name}.")
         }
-        body.addView(ui.spacer(8))
-        body.addView(ui.button("Batal") { dialog.dismiss() }, ui.lp(ui.match))
-        val scroll = android.widget.ScrollView(this)
-        val pad = ui.column(body)
-        pad.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(14))
-        scroll.addView(pad)
-        dialog = AlertDialog.Builder(this).setView(scroll).create()
-        dialog.window?.setBackgroundDrawable(ui.rounded(ui.bg, 20))
-        dialog.show()
+        refreshAutoApproveWatch()
+        show(Screen.Manage)
     }
-
     private fun moveAccount(index: Int, delta: Int) {
         val target = index + delta
         if (target !in store.accounts.indices) return
