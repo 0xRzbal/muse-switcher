@@ -3242,8 +3242,6 @@ class MainActivity : Activity() {
             val maxBubbleText = (resources.displayMetrics.widthPixels * 0.74).toInt()
             bubble.addView(ui.label(m.content, 14.5f, android.graphics.Color.WHITE)
                 .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
-            bubble.addView(ui.textButton("\u29C9 Salin") { copyToClipboard(m.content) })
-            bubble.setOnLongClickListener { messageMenu(groupId, m); true }
             row.addView(bubble, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             row.addView(ui.gradientTile("\uD83D\uDC64", 30, 15f, 9), ui.lp(ui.wrap, start = 8))
@@ -3287,24 +3285,18 @@ class MainActivity : Activity() {
             }, 13f))
             addTypingDots(bubble)
         }
-        if (m.date > 0 || m.content.isNotEmpty()) {
-            val foot = ui.row()
-            if (m.content.isNotEmpty()) {
-                foot.addView(ui.textButton("\u29C9 Salin") { copyToClipboard(m.content) })
-            }
-            foot.addView(ui.spacer(0), ui.lp(0, 0, weight = 1f))
-            if (m.date > 0) {
-                foot.addView(ui.mutedLabel(
-                    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                        .format(java.util.Date(m.date)), 10f))
-            }
-            bubble.addView(foot)
+        if (m.date > 0) {
+            val timeLabel = ui.mutedLabel(
+                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(m.date)), 10f)
+            timeLabel.gravity = Gravity.END
+            bubble.addView(timeLabel)
         }
         m.error?.let {
             if (m.content.isNotEmpty()) bubble.addView(ui.spacer(6))
             bubble.addView(ui.label(it, 13f, ui.danger))
         }
-        bubble.setOnLongClickListener { messageMenu(groupId, m); true }
+        head.setOnLongClickListener { messageMenu(groupId, m); true }
         col.addView(bubble, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .apply { gravity = Gravity.START })
