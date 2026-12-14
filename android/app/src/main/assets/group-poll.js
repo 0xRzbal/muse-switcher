@@ -473,6 +473,11 @@
       // Still honour the async hold + settle caps without re-scanning.
       const stableFast = now - (job.lastChangedAt || job.startedAt);
       const elapsedFast = now - job.startedAt;
+      if (isAsyncAgent && !job.ackText && !job.followupSeen) {
+        const ackReFast = /(sebentar|nanti (gue|gw|saya) (kirim|laporkan|kabari)|lagi (gw|gue|saya) (buka|cek|proses)|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|sedang (gw|gue|saya|dibuka|dicek|diproses)|tunggu (sebentar|dulu)|proses dulu|on it|working on|browser working|will send|as soon as|let me check|(lagi\s+)?(ku|saya|gue|gw|aku)\s?(buka|kubuka|cek|proses|kerjakan)|(saya|gue|gw|aku|ku)\s?(kirim|kukirim|kirimkan|laporkan|kabari)|begitu (keluar|kebaca|tampil|balik|halamannya)|kirim (begitu|nanti|segera)|siap[^.]{0,40}(buka|cek|proses))/i;
+        const hasIpFast = /\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(job.lastText);
+        if (!hasIpFast && ackReFast.test(job.lastText)) { job.ackText = job.lastText; job.ackChangedAt = now; }
+      }
       const ackHold = isAsyncAgent && job.ackText && !job.followupSeen;
       if (ackHold && stableFast < 240000 && elapsedFast < 600000) {
         return JSON.stringify({ state: 'streaming', text: job.lastText, transient: false, error: '' });
@@ -631,20 +636,33 @@
       const progressRe = /^(still( sending| pending)?|sending|pending|仍在发送中|发送中)[.…]*$/i;
       const isProgressText = progressRe.test(job.lastText.trim());
       const hasIpResult = /\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(job.lastText);
-      if (isAsyncAgent && !job.followupSeen) {
+      if (isAsyncAgent) {
+        const browserWorkRe = /browser (working|running)|working on it|still (sending|pending|working)/i;
         if (hasIpResult) {
           job.followupSeen = true;
         } else if (!job.ackText) {
           if (ackRe.test(job.lastText) || isProgressText) { job.ackText = job.lastText; job.ackChangedAt = now; }
         } else if (job.lastText.startsWith(job.ackText)) {
           const appended = job.lastText.slice(job.ackText.length);
-          if (/^\s*\n\s*\n/.test(appended) && appended.trim().length > 20) job.followupSeen = true;
+          if (/^\s*\n\s*\n/.test(appended) && appended.trim().length > 40) job.followupSeen = true;
           else if (appended) { job.ackText = job.lastText; job.ackChangedAt = now; }
         } else if (job.lastText !== job.ackText) {
-          // Replaced text: a genuinely new message only counts once
-          // the ack had settled; mid-stream reflow just re-anchors it.
-          if (now - (job.ackChangedAt || 0) >= 2500) job.followupSeen = true;
-          else { job.ackText = job.lastText; job.ackChangedAt = now; }
+          // Replaced text counts as the follow-up only when it looks
+          // like a real answer: settled ack, substantive length, and
+          // not browser-progress chrome (a progress card flipping the
+          // candidate faked follow-ups for 07/08/09, 14 Dec 18:27).
+          const looksLikeAnswer = job.lastText.trim().length >= 40
+            && !isProgressText && !browserWorkRe.test(job.lastText)
+            && !ackRe.test(job.lastText);
+          if (looksLikeAnswer && now - (job.ackChangedAt || 0) >= 2500) job.followupSeen = true;
+          else if (!looksLikeAnswer && ackRe.test(job.lastText)) { job.ackText = job.lastText; job.ackChangedAt = now; }
+        }
+        // Un-latch: if the current text is again just an ack with no
+        // result, the follow-up has not actually landed yet.
+        if (job.followupSeen && !hasIpResult && ackRe.test(job.lastText)
+            && job.lastText.trim().length < 200) {
+          job.followupSeen = false;
+          job.ackText = job.lastText; job.ackChangedAt = now;
         }
       }
       const asyncPending = isAsyncAgent && Boolean(job.ackText) && !job.followupSeen;
