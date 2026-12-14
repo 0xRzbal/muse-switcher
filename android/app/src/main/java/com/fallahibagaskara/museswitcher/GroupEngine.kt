@@ -53,6 +53,10 @@ class GroupEngine(
     fun prewarm(groupId: String) {
         val group = store.groups.firstOrNull { it.id == groupId } ?: return
         scope.launch {
+            // Sequential, one page at a time: loading 11 WebViews at
+            // once froze the app (bal, 14 Dec). Each page loads, then
+            // pauses (timers frozen, zero idle cost); the round
+            // resumes it at job start, so starts stay instant.
             for (member in group.members) {
                 val account = store.account(member.accountId) ?: continue
                 if (webViews.existing(account.id) != null) continue
@@ -61,7 +65,15 @@ class GroupEngine(
                 if (mountedWebViews.none { it === view }) {
                     mountedWebViews.add(view); onMountChanged?.invoke()
                 }
-                delay(150)
+                val deadline = System.currentTimeMillis() + 9000
+                while (System.currentTimeMillis() < deadline) {
+                    if (view.progress >= 100 && view.url != null) break
+                    delay(300)
+                }
+                if (!isAccountBusy(account.id)) {
+                    try { view.onPause() } catch (e: Exception) { }
+                }
+                delay(250)
             }
         }
     }
