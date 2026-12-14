@@ -614,12 +614,27 @@
       // answer arrives as a later message. Settling on the ack (the
       // old behaviour) stranded results in direct chats. Hold the
       // turn open until follow-up text lands or a long idle cap.
-      const ackRe = /(begitu|sebentar|nanti (gue|gw|saya)|lagi (gw|gue|saya)|sedang|tunggu|proses dulu|on it|working on|will send|as soon as|let me check|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|\bbrowser\b|\bworking\b|\bsearching\b|\bthinking\b|\bchecking\b)/i;
+      // rzbal ack step (1.12.29): a result carrying an IPv4 address is
+      // never an ack (whoer answers mention "browser"/"sedang" too).
+      // ackText follows its own streaming growth so a long ack cannot
+      // fake a follow-up; a follow-up is a new message appended after
+      // a blank line, or text that replaced the ack outright.
+      const ackRe = /(sebentar|nanti (gue|gw|saya) (kirim|laporkan|kabari)|lagi (gw|gue|saya) (buka|cek|proses)|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|sedang (gw|gue|saya|dibuka|dicek|diproses)|tunggu (sebentar|dulu)|proses dulu|on it|working on|browser working|will send|as soon as|let me check)/i;
+      const hasIpResult = /\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(job.lastText);
       if (isAsyncAgent && !job.followupSeen) {
-        if (!job.ackText && ackRe.test(job.lastText)) {
-          job.ackText = job.lastText;
-        } else if (job.ackText && job.lastText !== job.ackText && job.lastText.length > job.ackText.length + 20) {
+        if (hasIpResult) {
           job.followupSeen = true;
+        } else if (!job.ackText) {
+          if (ackRe.test(job.lastText)) { job.ackText = job.lastText; job.ackChangedAt = now; }
+        } else if (job.lastText.startsWith(job.ackText)) {
+          const appended = job.lastText.slice(job.ackText.length);
+          if (/^\s*\n\s*\n/.test(appended) && appended.trim().length > 20) job.followupSeen = true;
+          else if (appended) { job.ackText = job.lastText; job.ackChangedAt = now; }
+        } else if (job.lastText !== job.ackText) {
+          // Replaced text: a genuinely new message only counts once
+          // the ack had settled; mid-stream reflow just re-anchors it.
+          if (now - (job.ackChangedAt || 0) >= 2500) job.followupSeen = true;
+          else { job.ackText = job.lastText; job.ackChangedAt = now; }
         }
       }
       const asyncPending = isAsyncAgent && Boolean(job.ackText) && !job.followupSeen;
