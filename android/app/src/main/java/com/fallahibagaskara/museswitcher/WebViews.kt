@@ -656,6 +656,11 @@ class WebViewManager(
     /** Existing view without creating one (watchdog / pause sweeps). */
     fun peek(accountId: String): WebView? = webViews[accountId]
 
+    /** Nudge a page awake (focus/visibility/pageshow + connecting probe). */
+    fun wakePage(view: WebView) {
+        try { view.evaluateJavascript(scripts.wake, null) } catch (e: Exception) { }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun webView(account: MuseAccount): WebView {
         webViews[account.id]?.let { existing ->

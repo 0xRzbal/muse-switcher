@@ -382,7 +382,7 @@ class MainActivity : Activity() {
             view.reload()
             toast("Koneksi ${acc.name} dipulihkan (reload otomatis)")
         } else {
-            view.evaluateJavascript(scripts.wake, null)
+            webViews.wakePage(view)
         }
     }
 
@@ -396,7 +396,7 @@ class MainActivity : Activity() {
         (screen as? Screen.Account)?.let { scr ->
             webViews.peek(scr.id)?.let { v ->
                 try { v.onResume() } catch (e: Exception) { }
-                v.evaluateJavascript(scripts.wake, null)
+                webViews.wakePage(v)
             }
         }
         handleUpdateResume()
