@@ -1,35 +1,36 @@
-// rzbal fork: direct-chat watcher. Detects a finished assistant reply
-// and approval cards in a direct muse.ai chat, reports via the
-// MuseDirectWatch bridge. Inert if the bridge is absent.
+// rzbal fork: direct-chat watcher v3. Detects a finished assistant
+// reply and approval cards in a direct muse.ai chat, reports via
+// the MuseDirectWatch bridge. Inert if the bridge is absent.
 //
-// Hardened after a code audit of the first version (1.12.46):
-// - A reply only counts when a generation episode was observed (stop
-//   button visible, or the text grew in steps). A bare 2.5s of text
-//   stability used to fire on mid-generation acks ("sebentar, lagi
-//   dibuka...") while a tool/browser step was still running.
-// - SPA navigation re-baselines silently: opening an old chat must
-//   never ping as a fresh reply. Mid-stream URL changes still notify,
-//   because the baseline holds the partial text and the finished text
-//   hashes differently.
-// - Message nodes are deduped to the outermost match and chrome
-//   (nav/aside/header/footer/form) is excluded, mirroring group-poll.
+// v3 fixes (device test 14 Dec: short replies never pinged):
+// - Episode gate now opens on assistant-node COUNT increase, not
+//   only on element identity / growth steps. A one-render short
+//   reply ("Tes masuk") used to fail every gate.
+// - SPA href changes no longer blindly re-baseline while a
+//   generation episode is active (new-chat URL swap mid-reply).
+// - The installed flag is set only after the bridge is confirmed,
+//   so an early injection without the bridge cannot kill the
+//   watcher for the page's lifetime.
+// - Diag events report node counts so Settings can show whether
+//   the watcher is attached and seeing messages.
 (() => {
-  if (window.__museDirectWatch) return;
-  window.__museDirectWatch = true;
   const bridge = window.MuseDirectWatch;
   if (!bridge || typeof bridge.onEvent !== 'function') return;
+  if (window.__museDirectWatch) return;
+  window.__museDirectWatch = true;
   const ASST = '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant" i]';
   const STOP_SEL = 'button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i]';
   const APPROVAL_RE = /^(allow|approve|allow once|approve once|allow this time|izinkan|setujui|允许|批准)$/i;
+  const ACK_RE = /(sebentar|lagi dibuka|lagi gw|working|browser|membuka|mengecek|tunggu|proses)/i;
   let lastText = '';
-  let prevLen = 0;
+  let lastCount = 0;
   let lastChangeAt = Date.now();
   let notifiedHash = '';
   let approvalActive = false;
   let baselined = false;
   let lastHref = '';
-  let sawGenerating = false;
-  let growthSteps = 0;
+  let episode = false;
+  let lastDiagAt = 0;
 
   function hash(s) {
     let h = 0;
@@ -44,17 +45,11 @@
     try { return !!(el.closest && el.closest('nav, aside, header, footer, form')); }
     catch (_) { return false; }
   }
-  let lastNodeEl = null;
-  function lastAssistant() {
+  function assistantNodes() {
     let nodes;
-    try { nodes = Array.from(document.querySelectorAll(ASST)); } catch (_) { return { el: null, text: '' }; }
+    try { nodes = Array.from(document.querySelectorAll(ASST)); } catch (_) { return []; }
     nodes = nodes.filter((el) => isVis(el) && !isChrome(el));
-    // Outermost match only: a wrapper and its child can both match the
-    // selector; the child's fragment must not pose as the reply.
-    nodes = nodes.filter((el) => !nodes.some((o) => o !== el && o.contains && o.contains(el)));
-    if (!nodes.length) return { el: null, text: '' };
-    const last = nodes[nodes.length - 1];
-    return { el: last, text: (last.innerText || last.textContent || '').trim() };
+    return nodes.filter((el) => !nodes.some((o) => o !== el && o.contains && o.contains(el)));
   }
   function generating() {
     let els;
@@ -82,56 +77,58 @@
     }
     return false;
   }
-  const ACK_RE = /(sebentar|lagi dibuka|lagi gw|working|browser|membuka|mengecek|tunggu|proses)/i;
   function stabilityNeeded(text) {
-    // Acks ("sebentar, lagi dibuka...") can sit still while a tool
-    // step runs without a stop button; give those a longer leash.
     return ACK_RE.test(text.slice(-160)) ? 4000 : 900;
   }
-  function baseline(text, el) {
+  function diag(count) {
+    const now = Date.now();
+    if (now - lastDiagAt < 10000) return;
+    lastDiagAt = now;
+    try { bridge.onEvent('diag', String(count)); } catch (_) { }
+  }
+  function baseline(text, count) {
     baselined = true;
-    lastNodeEl = el || null;
     lastText = text;
-    prevLen = text.length;
+    lastCount = count;
     notifiedHash = hash(text);
     lastChangeAt = Date.now();
-    sawGenerating = false;
-    growthSteps = 0;
+    episode = false;
     approvalActive = approvalVisible();
+    lastDiagAt = 0;
+    diag(count);
   }
   function scan() {
+    const nodes = assistantNodes();
+    const count = nodes.length;
+    const last = count ? nodes[count - 1] : null;
+    const text = last ? (last.innerText || last.textContent || '').trim() : '';
     const href = (window.location && window.location.href) || '';
     if (href !== lastHref) {
-      // SPA navigation (or first scan): whatever is on screen now is
-      // history, not a fresh reply.
+      const first = lastHref === '';
       lastHref = href;
-      baselined = false;
+      // Navigation re-baselines history — unless a reply episode is
+      // live (new-chat URL swaps land mid-generation).
+      if (first || !episode) { baseline(text, count); return; }
     }
-    const found = lastAssistant();
-    const text = found.text;
-    if (!baselined) { baseline(text, found.el); return; }
-    // A brand-new assistant bubble is a generation episode by itself,
-    // even when a fast reply never shows a stop button to a scan.
-    if (found.el && lastNodeEl && found.el !== lastNodeEl) sawGenerating = true;
-    if (found.el) lastNodeEl = found.el;
-    if (generating()) {
-      sawGenerating = true;
-      lastChangeAt = Date.now();
-    }
+    if (!baselined) { baseline(text, count); return; }
+    diag(count);
+    if (count > lastCount) episode = true;
+    if (generating()) { episode = true; lastChangeAt = Date.now(); }
     if (text !== lastText) {
-      if (text.length > prevLen && prevLen > 0) growthSteps++;
-      prevLen = text.length;
+      if (text.length > 0) episode = true;
       lastText = text;
       lastChangeAt = Date.now();
-    } else if (text.length > 0 && Date.now() - lastChangeAt >= stabilityNeeded(text)) {
+    } else if (text.length > 0 && episode && Date.now() - lastChangeAt >= stabilityNeeded(text)) {
       const h = hash(text);
-      if (h !== notifiedHash && (sawGenerating || growthSteps >= 2)) {
+      if (h !== notifiedHash) {
         notifiedHash = h;
-        sawGenerating = false;
-        growthSteps = 0;
+        episode = false;
         try { bridge.onEvent('reply', text.slice(0, 140)); } catch (_) { }
+      } else {
+        episode = false;
       }
     }
+    lastCount = count;
     const ap = approvalVisible();
     if (ap && !approvalActive) {
       approvalActive = true;

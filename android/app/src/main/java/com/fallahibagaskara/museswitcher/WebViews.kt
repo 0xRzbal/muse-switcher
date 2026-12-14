@@ -786,6 +786,13 @@ class WebViewManager(
                     view, scripts.standby(viaUs),
                     setOf("https://muse.ai", "https://*.muse.ai")
                 )
+                // Direct-chat watcher at document start so it is live
+                // before the first reply can stream; onPageFinished
+                // re-injects as a fallback (script guards itself).
+                WebViewCompat.addDocumentStartJavaScript(
+                    view, scripts.directWatch,
+                    setOf("https://muse.ai", "https://*.muse.ai")
+                )
             }
         }
         view.webViewClient = Client(accountId)

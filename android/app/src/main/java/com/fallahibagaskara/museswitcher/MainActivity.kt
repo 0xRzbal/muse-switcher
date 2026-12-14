@@ -217,7 +217,13 @@ class MainActivity : Activity() {
     private fun directNotifEnabled(): Boolean =
         getSharedPreferences("prefs", MODE_PRIVATE).getBoolean("direct_notif", true)
 
+    private val watcherDiag = HashMap<String, Pair<Int, Long>>()
+
     private fun onDirectEvent(accountId: String, type: String, preview: String) {
+        if (type == "diag") {
+            watcherDiag[accountId] = (preview.toIntOrNull() ?: 0) to System.currentTimeMillis()
+            return
+        }
         if (type == "test") {
             val acc = store.account(accountId)
             val nm = getSystemService(android.app.NotificationManager::class.java)
@@ -1398,7 +1404,17 @@ class MainActivity : Activity() {
             }
             show(Screen.Settings)
         }, ui.lp(ui.match))
-        notifInner.addView(ui.spacer(8))
+        notifInner.addView(ui.spacer(10))
+        notifInner.addView(ui.label("Status penjaga per akun", 14f, ui.text, true))
+        notifInner.addView(ui.spacer(4))
+        for (acc in store.accounts) {
+            val d = watcherDiag[acc.id]
+            val line = if (d == null) "${acc.name}: belum terpasang — buka akunnya sekali"
+            else "${acc.name}: aktif · ${d.first} pesan asisten terdeteksi"
+            notifInner.addView(ui.mutedLabel(line, 12f))
+            notifInner.addView(ui.spacer(2))
+        }
+        notifInner.addView(ui.spacer(6))
         notifInner.addView(ui.button("Tes notifikasi sekarang") {
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
