@@ -2472,8 +2472,23 @@ class MainActivity : Activity() {
             inner.addView(r)
             inner.addView(ui.spacer(8))
             val running = engine.runningGroupId == group.id
-            inner.addView(ui.mutedLabel(
-                "${group.messages.size} pesan" + if (running) " · ronde berjalan…" else "", 12f))
+            val lastMsg = group.messages.lastOrNull()
+            if (lastMsg != null) {
+                val preview = lastMsg.content.replace("\n", " ").trim()
+                val shortPreview = if (preview.length > 90) preview.take(90) + "…" else preview
+                val timeText = if (lastMsg.date > 0)
+                    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                        .format(java.util.Date(lastMsg.date)) else ""
+                inner.addView(ui.mutedLabel(
+                    (if (lastMsg.isUser) "Kamu: " else "${lastMsg.senderName}: ") + shortPreview, 12f))
+                inner.addView(ui.mutedLabel(
+                    "${group.messages.size} pesan" +
+                        (if (timeText.isNotEmpty()) " · $timeText" else "") +
+                        if (running) " · ronde berjalan…" else "", 12f))
+            } else {
+                inner.addView(ui.mutedLabel(
+                    "${group.messages.size} pesan" + if (running) " · ronde berjalan…" else "", 12f))
+            }
             col.addView(ui.compactCard(inner) { show(Screen.Thread(group.id)) })
             col.addView(ui.spacer(12))
         }
@@ -2589,6 +2604,57 @@ class MainActivity : Activity() {
         }
     }
 
+    // Animated typing dots while a member is still working.
+    private fun addTypingDots(bubble: LinearLayout) {
+        val dots = ui.label("●", 12f, ui.accent, true)
+        bubble.addView(dots)
+        var step = 0
+        val frames = listOf("●", "● ●", "● ● ●", "● ●")
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!dots.isAttachedToWindow) return
+                dots.text = frames[step % frames.size]; step++
+                dots.postDelayed(this, 420)
+            }
+        }
+        dots.post(runnable)
+    }
+
+    // Render bubble text, collapsing scraped "Browser / Completed · …"
+    // chrome lines into a tappable chip so the answer reads clean.
+    private fun addBubbleContent(bubble: LinearLayout, content: String, maxBubbleText: Int) {
+        val lines = content.split("\n")
+        val browserIdx = lines.indexOfFirst { it.trim().equals("Browser", ignoreCase = true) }
+        val statusLine = if (browserIdx >= 0) lines.getOrNull(browserIdx + 1)?.trim() ?: "" else ""
+        val isBrowserChrome = browserIdx >= 0 &&
+            Regex("^(Completed|Working|Running|Failed|Done)\b").containsMatchIn(statusLine)
+        if (!isBrowserChrome) {
+            bubble.addView(ui.label(content, 14.5f)
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+            return
+        }
+        val before = lines.subList(0, browserIdx).joinToString("\n").trim()
+        val after = lines.subList(browserIdx + 2, lines.size).joinToString("\n").trim()
+        if (before.isNotEmpty()) {
+            bubble.addView(ui.label(before, 14.5f)
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+            bubble.addView(ui.spacer(6))
+        }
+        val done = statusLine.startsWith("Completed") || statusLine.startsWith("Done")
+        val detail = ui.mutedLabel(statusLine, 11f)
+        detail.visibility = View.GONE
+        val chip = ui.chip(if (done) "\uD83C\uDF10 Browser selesai" else "\uD83C\uDF10 Browser berjalan", false) {
+            detail.visibility = if (detail.visibility == View.GONE) View.VISIBLE else View.GONE
+        }
+        bubble.addView(chip, ui.lp(ui.wrap))
+        bubble.addView(detail)
+        if (after.isNotEmpty()) {
+            bubble.addView(ui.spacer(6))
+            bubble.addView(ui.label(after, 14.5f)
+                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+        }
+    }
+
     private fun messageView(groupId: String, m: GroupChatMessage): View {
         val progress = engine.progressByMessage[m.id]
         if (m.isUser) {
@@ -2633,13 +2699,21 @@ class MainActivity : Activity() {
         bubble.setPadding(ui.dp(13), ui.dp(9), ui.dp(13), ui.dp(9))
         val maxBubbleText = (resources.displayMetrics.widthPixels * 0.74).toInt()
         if (m.content.isNotEmpty()) {
-            bubble.addView(ui.label(m.content, 14.5f)
-                .apply { setTextIsSelectable(true); maxWidth = maxBubbleText })
+            addBubbleContent(bubble, m.content, maxBubbleText)
+            if (!m.status.isTerminal) addTypingDots(bubble)
         } else if (!m.status.isTerminal) {
             bubble.addView(ui.mutedLabel(progress ?: when (m.status) {
                 GroupChatStatus.QUEUED -> "Antre — mulai saat slot kosong."
                 else -> "Lagi kerja…"
             }, 13f))
+            addTypingDots(bubble)
+        }
+        if (m.date > 0) {
+            val timeLabel = ui.mutedLabel(
+                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(m.date)), 10f)
+            timeLabel.gravity = Gravity.END
+            bubble.addView(timeLabel)
         }
         m.error?.let {
             if (m.content.isNotEmpty()) bubble.addView(ui.spacer(6))
@@ -2787,7 +2861,14 @@ class MainActivity : Activity() {
             val member = group.members.firstOrNull { it.accountId == acc.id }
             val box = ui.check(acc.name, member != null)
             val role = ui.input("Peran (opsional)", member?.role ?: "")
-            col.addView(box)
+            role.visibility = if (member?.role.isNullOrEmpty()) View.GONE else View.VISIBLE
+            val roleToggle = ui.chip("Peran", role.visibility == View.VISIBLE) {
+                role.visibility = if (role.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }
+            val memberRow = ui.row()
+            memberRow.addView(box, ui.lp(0, weight = 1f))
+            memberRow.addView(roleToggle, ui.lp(ui.wrap))
+            col.addView(memberRow)
             col.addView(role)
             col.addView(ui.spacer(8))
             memberBoxes.add(Triple(acc, box, role))
