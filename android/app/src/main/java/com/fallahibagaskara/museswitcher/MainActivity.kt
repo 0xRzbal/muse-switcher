@@ -2980,7 +2980,9 @@ class MainActivity : Activity() {
     }
 
     private fun threadScreen(groupId: String): View {
-        engine.prewarm(groupId)
+        // Pre-warm removed (bal: back to v1.12.60 behaviour — even
+        // sequential pre-warm cost more than it saved on his phone).
+        // Pages load at round start like .60.
         val group = store.group(groupId) ?: return groupsScreen()
         if (chipGroupId != groupId) {
             chipGroupId = groupId; chipTargets.clear()
