@@ -34,7 +34,9 @@ class GroupEngine(
     private val onUpdate: () -> Unit
 ) {
     companion object {
-        const val MAX_CONCURRENT = 10
+        // bal (14 Dec): no queue — every member starts at once.
+        // 11 members on his phone; stagger (250ms) still ramps starts.
+        const val MAX_CONCURRENT = 50
         private const val POLL_DEADLINE_MS = 660_000L
         private const val COOLDOWN_MS = 120_000L
         private const val STICKY_MAX_USED = 85

@@ -623,7 +623,7 @@
       // ackText follows its own streaming growth so a long ack cannot
       // fake a follow-up; a follow-up is a new message appended after
       // a blank line, or text that replaced the ack outright.
-      const ackRe = /(sebentar|nanti (gue|gw|saya) (kirim|laporkan|kabari)|lagi (gw|gue|saya) (buka|cek|proses)|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|sedang (gw|gue|saya|dibuka|dicek|diproses)|tunggu (sebentar|dulu)|proses dulu|on it|working on|browser working|will send|as soon as|let me check)/i;
+      const ackRe = /(sebentar|nanti (gue|gw|saya) (kirim|laporkan|kabari)|lagi (gw|gue|saya) (buka|cek|proses)|lagi dicek|lagi dibuka|lagi gue buka|lagi gw buka|sedang (gw|gue|saya|dibuka|dicek|diproses)|tunggu (sebentar|dulu)|proses dulu|on it|working on|browser working|will send|as soon as|let me check|(lagi\s+)?(ku|saya|gue|gw|aku)\s?(buka|kubuka|cek|proses|kerjakan)|(saya|gue|gw|aku|ku)\s?(kirim|kukirim|kirimkan|laporkan|kabari)|begitu (keluar|kebaca|tampil|balik|halamannya)|kirim (begitu|nanti|segera)|siap[^.]{0,40}(buka|cek|proses))/i;
       // rzbal (1.12.59): muse.ai progress chrome ("Still sending",
       // "Still pending") is never a reply. Treat it as an ack so the
       // turn stays open for the real follow-up instead of settling
