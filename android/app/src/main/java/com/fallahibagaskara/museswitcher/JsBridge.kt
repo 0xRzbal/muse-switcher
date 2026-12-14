@@ -86,15 +86,34 @@ class Scripts(private val context: Context) {
 
     /**
      * rzbal fork: standby browser profile matching the account's relay
-     * exit (username "us" -> New York, anything else -> Paris) plus the
-     * per-message "..." hider.
+     * exit ("us" -> New York, "nl" -> Amsterdam, relay default -> Paris)
+     * plus the per-message "..." hider. [exit] is null for Direct
+     * accounts: the geo profile is then skipped entirely so their
+     * browser signals stay native and match their real IP; only the
+     * "..." hider runs.
      */
-    fun standby(viaUs: Boolean): String = standbyTemplate
-        .replace("__RZ_TZ__", if (viaUs) "America/New_York" else "Europe/Paris")
-        .replace("__RZ_LAT__", if (viaUs) "40.7128" else "48.8566")
-        .replace("__RZ_LNG__", if (viaUs) "-74.0060" else "2.3522")
-        .replace("__RZ_LANGS__",
-            if (viaUs) "[\"en-US\",\"en\"]" else "[\"en-US\",\"en\",\"fr-FR\",\"fr\"]")
+    fun standby(exit: String?): String = standbyTemplate
+        .replace("__RZ_GEO__", if (exit == null) "false" else "true")
+        .replace("__RZ_TZ__", when (exit) {
+            "us" -> "America/New_York"
+            "nl" -> "Europe/Amsterdam"
+            else -> "Europe/Paris"
+        })
+        .replace("__RZ_LAT__", when (exit) {
+            "us" -> "40.7128"
+            "nl" -> "52.3676"
+            else -> "48.8566"
+        })
+        .replace("__RZ_LNG__", when (exit) {
+            "us" -> "-74.0060"
+            "nl" -> "4.9041"
+            else -> "2.3522"
+        })
+        .replace("__RZ_LANGS__", when (exit) {
+            "us" -> "[\"en-US\",\"en\"]"
+            "nl" -> "[\"en-US\",\"en\",\"nl-NL\",\"nl\"]"
+            else -> "[\"en-US\",\"en\",\"fr-FR\",\"fr\"]"
+        })
 
     fun groupSend(jobId: String, promptText: String): String = sendTemplate
         .replace("__MUSE_ADAPTER_JSON__", adapterJson)

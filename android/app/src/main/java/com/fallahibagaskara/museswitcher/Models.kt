@@ -257,11 +257,6 @@ object RelayDefaults {
     val password: String get() = BuildConfig.RELAY_PROXY_PASSWORD
     val available: Boolean get() = password.isNotEmpty()
 
-    fun settings(via: String): AccountProxySettings =
-        AccountProxySettings(true, ProxyType.HTTP, HOST, HTTP_PORT, via, null)
-
-    fun presetText(via: String): String = "http://$via@$HOST:$HTTP_PORT"
-
     fun isRelayHost(host: String): Boolean = host.equals(HOST, ignoreCase = true)
 }
 

@@ -1,8 +1,10 @@
 // rzbal fork standby profile: keep browser-visible signals consistent
-// with the account's relay exit (FR -> Europe/Paris, US -> New York),
-// and hide Muse's per-message "..." buttons without ever touching
-// composer or chrome controls. Placeholders: __RZ_TZ__, __RZ_LAT__,
-// __RZ_LNG__, __RZ_LANGS__ (JSON array literal).
+// with the account's relay exit (FR -> Europe/Paris, US -> New York,
+// NL -> Amsterdam), and hide Muse's per-message "..." buttons without
+// ever touching composer or chrome controls. The geo profile runs ONLY
+// for relay accounts (__RZ_GEO__); Direct accounts keep their native
+// signals so they match their real IP. Placeholders: __RZ_GEO__,
+// __RZ_TZ__, __RZ_LAT__, __RZ_LNG__, __RZ_LANGS__ (JSON array literal).
 (() => {
   try {
     if (window.__rzStandby) return;
@@ -12,6 +14,10 @@
     const LNG = __RZ_LNG__;
     const LANGS = __RZ_LANGS__;
 
+    // Geo profile: relay exits only. Direct accounts skip this whole
+    // block so timezone/geolocation/language stay native and consistent
+    // with their real (Indonesian) IP.
+    if (__RZ_GEO__) {
     // Language
     try {
       Object.defineProperty(navigator, "language", { get: () => "en-US" });
@@ -67,6 +73,7 @@
             : origQuery(desc);
       }
     } catch (_) {}
+    }
 
     // ---- Hide per-message "..." buttons (composer/chrome-safe) ----
     const style = document.createElement("style");

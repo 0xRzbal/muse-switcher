@@ -767,12 +767,16 @@ class WebViewManager(
             WebViewCompat.addDocumentStartJavaScript(
                 view, BLOB_CAPTURE_SCRIPT, setOf("*")
             )
-            // rzbal fork: standby profile for the account's relay exit.
+            // rzbal fork: standby geo profile only when the account
+            // actually rides the relay; Direct accounts keep native
+            // signals matching their real IP (dots hider still runs).
             // The handler is kept so error recovery stage 2 can remove it.
             if (!isPopup) {
-                val viaUs = store.account(accountId)?.proxy?.username == "us"
+                val exit = store.account(accountId)?.proxy
+                    ?.takeIf { it.isActive && RelayDefaults.isRelayHost(it.host) }
+                    ?.username
                 standbyHandlers[accountId] = WebViewCompat.addDocumentStartJavaScript(
-                    view, scripts.standby(viaUs),
+                    view, scripts.standby(exit),
                     setOf("https://muse.ai", "https://*.muse.ai")
                 )
             }
@@ -1799,8 +1803,10 @@ class WebViewManager(
                     scripts.autoApprove(aa?.autoApprove ?: false,
                         aa?.autoApproveFull ?: false), null)
                 if (accountId !in standbyOff) {
-                    view.evaluateJavascript(
-                        scripts.standby(aa?.proxy?.username == "us"), null)
+                    val exit = aa?.proxy
+                        ?.takeIf { it.isActive && RelayDefaults.isRelayHost(it.host) }
+                        ?.username
+                    view.evaluateJavascript(scripts.standby(exit), null)
                 }
             }
             checkErrorPage(accountId, view)

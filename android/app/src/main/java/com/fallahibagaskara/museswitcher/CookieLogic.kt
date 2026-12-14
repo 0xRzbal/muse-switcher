@@ -270,9 +270,9 @@ object CookieLogic {
                 name = name, email = email,
                 colorHex = accountPalette[(existing.size + added.size) % accountPalette.size],
                 cookies = cookies,
-                // rzbal fork: imported accounts ride the FR relay by
-                // default so they never load direct from Indonesia.
-                proxy = null // rzbal fork (14 Dec 2026): imports default to Direct
+                // rzbal fork (14 Dec 2026): imports default to Direct;
+                // relay is opt-in per account, added manually.
+                proxy = null
             ))
         }
         return BackupImport(added, skipped, true)
