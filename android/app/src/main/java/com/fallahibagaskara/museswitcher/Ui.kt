@@ -35,36 +35,36 @@ class Ui(val activity: Activity) {
         (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    val bg = if (dark) Color.parseColor("#101218") else Color.parseColor("#F4F5F8")
-    val card = if (dark) Color.parseColor("#1B1E29") else Color.WHITE
-    val text = if (dark) Color.parseColor("#F2F3F7") else Color.parseColor("#16181F")
-    val muted = if (dark) Color.parseColor("#9AA0B4") else Color.parseColor("#6B7186")
-    val line = if (dark) Color.parseColor("#2A2E3E") else Color.parseColor("#E3E6EE")
-    val accent = Color.parseColor("#2462EA")
-    val danger = Color.parseColor("#DC2626")
-    val warn = Color.parseColor("#F59E0B")
+    val bg = if (dark) Color.parseColor("#0D0D0D") else Color.parseColor("#F4F5F8")
+    val card = if (dark) Color.parseColor("#1E1E1E") else Color.WHITE
+    val text = if (dark) Color.parseColor("#F5F5F5") else Color.parseColor("#16181F")
+    val muted = if (dark) Color.parseColor("#A3A3A3") else Color.parseColor("#6B7186")
+    val line = if (dark) Color.parseColor("#2E2E2E") else Color.parseColor("#E3E6EE")
+    val accent = Color.parseColor("#2F6BFF")
+    val danger = Color.parseColor("#FF453A")
+    val warn = Color.parseColor("#FF9F0A")
 
     // iOS AppTheme.heroGradient: SwiftUI .indigo -> .blue, top-leading to
     // bottom-trailing. Used for the dashboard summary card and icon tiles.
-    val heroStart = Color.parseColor("#5856D6")
-    val heroEnd = Color.parseColor("#007AFF")
+    val heroStart = Color.parseColor("#3B6FE0")
+    val heroEnd = Color.parseColor("#2F6BFF")
     val indigo = heroStart
 
     /** Quota color by how much is LEFT (iOS AppTheme.quotaColor): red <= 10, orange <= 30, else green. */
     /** Free-plan bar color scale. */
     fun quotaColor(remainingPercent: Int): Int = when {
-        remainingPercent <= 10 -> Color.parseColor("#EF4444")
-        remainingPercent <= 25 -> Color.parseColor("#F97316")
-        remainingPercent <= 45 -> Color.parseColor("#F59E0B")
-        remainingPercent <= 65 -> Color.parseColor("#84CC16")
-        else -> Color.parseColor("#22C55E")
+        remainingPercent <= 10 -> Color.parseColor("#FF453A")
+        remainingPercent <= 25 -> Color.parseColor("#FF9F0A")
+        remainingPercent <= 45 -> Color.parseColor("#FFD60A")
+        remainingPercent <= 65 -> Color.parseColor("#A6D854")
+        else -> Color.parseColor("#30D158")
     }
 
     /** Extra-tokens bar color scale (sky family, distinct from plan). */
     fun extraColor(remainingPercent: Int): Int = when {
-        remainingPercent <= 10 -> Color.parseColor("#FB7185")
-        remainingPercent <= 30 -> Color.parseColor("#38BDF8")
-        else -> Color.parseColor("#0EA5E9")
+        remainingPercent <= 10 -> Color.parseColor("#FF6482")
+        remainingPercent <= 30 -> Color.parseColor("#64D2FF")
+        else -> Color.parseColor("#66D4CF")
     }
 
     /** "5 min ago", "2 hr ago", "yesterday" — Android mirror of iOS
@@ -131,7 +131,7 @@ class Ui(val activity: Activity) {
     fun cardView(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card, 18, line)
+            background = rounded(card, 20, line)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             elevation = dp(1).toFloat()
             addView(content)
@@ -142,7 +142,7 @@ class Ui(val activity: Activity) {
     fun compactCard(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card, 16, line)
+            background = rounded(card, 18, line)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             elevation = dp(1).toFloat()
             addView(content)
