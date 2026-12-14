@@ -208,11 +208,14 @@ data class AccountProxySettings(
 
     /** Card indicator, desktop badge wording; never credentials. */
     val badgeText: String
-        get() = if (RelayDefaults.isRelayHost(host)) {
-            val exit = if (username == "us") "US relay" else "FR relay"
-            if (enabled) exit else "$exit \u00b7 off"
-        } else if (enabled) "Dedicated proxy \u00b7 ${type.label} $host:$port"
-        else "Proxy off \u00b7 ${type.label} $host:$port"
+        get() = if (!enabled) "Direct"
+        else if (RelayDefaults.isRelayHost(host)) {
+            when (username) {
+                "us" -> "US relay"
+                "nl" -> "NL relay"
+                else -> "FR relay"
+            }
+        } else "Dedicated proxy \u00b7 ${type.label} $host:$port"
 
     fun toJson(): JSONObject {
         val o = JSONObject()
