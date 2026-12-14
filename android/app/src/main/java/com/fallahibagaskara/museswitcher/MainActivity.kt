@@ -1189,10 +1189,7 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(16))
         val autoApproveInner = ui.column()
         val backupInner = ui.column()
-        col.addView(ui.sectionLabel("Update"))
-        col.addView(ui.spacer(8))
-        addUpdatesSection(col)
-        col.addView(ui.spacer(20))
+
         // ---- Auto-approve audit (populated here, attached last) ----
         val aaInner = autoApproveInner
         aaInner.addView(ui.label("Auto-approve — klik otomatis kartu Allow", 17f, ui.text, true))
