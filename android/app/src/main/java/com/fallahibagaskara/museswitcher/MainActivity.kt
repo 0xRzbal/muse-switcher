@@ -2477,7 +2477,7 @@ class MainActivity : Activity() {
         titleRow.addView(ui.button("+", primary = true) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
-        }, ui.lp(ui.wrap))
+        }, ui.lp(ui.dp(46)))
         col.addView(titleRow)
         col.addView(ui.spacer(14))
         if (store.groups.isEmpty()) {
