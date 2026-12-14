@@ -2598,15 +2598,14 @@ class MainActivity : Activity() {
         composer.minHeight = ui.dp(40)
         threadComposer = composer
         val inputRow = ui.row()
-        inputRow.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(4))
+        inputRow.gravity = Gravity.BOTTOM
+        inputRow.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(14))
         inputRow.addView(ui.button("@") { mentionPicker(groupId) }, ui.lp(ui.dp(46), end = 8))
         inputRow.addView(composer, ui.lp(0, weight = 1f))
-        col.addView(inputRow)
-
         val actions = ui.row()
-        actions.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(14))
         threadActions = actions
-        col.addView(actions)
+        inputRow.addView(actions, ui.lp(ui.wrap, start = 8))
+        col.addView(inputRow)
 
         updateThread(groupId, scrollToBottom = true)
         return col
@@ -2642,8 +2641,8 @@ class MainActivity : Activity() {
         threadActions?.let { actions ->
             actions.removeAllViews()
             if (engine.isRunning) {
-                actions.addView(ui.button("Cancel round", dangerBtn = true) { engine.cancel() },
-                    ui.lp(0, weight = 1f))
+                actions.addView(ui.button("Cancel", dangerBtn = true) { engine.cancel() },
+                    ui.lp(ui.wrap, ui.dp(46)))
             } else {
                 actions.addView(ui.button("Send", primary = true) {
                     val text = threadComposer?.text?.toString() ?: ""
@@ -2653,7 +2652,7 @@ class MainActivity : Activity() {
                         threadComposer?.setText("")
                         updateThread(groupId, scrollToBottom = true)
                     }
-                }, ui.lp(0, weight = 1f))
+                }, ui.lp(ui.wrap, ui.dp(46)))
             }
         }
         if (scrollToBottom || engine.isRunning) {
