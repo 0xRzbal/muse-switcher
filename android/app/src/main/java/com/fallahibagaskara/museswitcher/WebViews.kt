@@ -613,6 +613,17 @@ class WebViewManager(
     /** Fired on the main scope when auto-approve clicks a button. */
     var onAutoApproveClick: ((AutoApproveLogEntry) -> Unit)? = null
 
+    /** Direct-chat events: (accountId, "reply"|"approval", preview). */
+    var onDirectEvent: ((String, String, String) -> Unit)? = null
+
+    private inner class DirectWatchBridge(private val accountId: String) {
+        @android.webkit.JavascriptInterface
+        fun onEvent(type: String, preview: String) {
+            val cb = onDirectEvent ?: return
+            scope.launch { cb(accountId, type, preview) }
+        }
+    }
+
     /**
      * Drains the page-side auto-approve click queue into the audit log.
      * Entries carry time + button label only; the account is added here.
@@ -783,6 +794,7 @@ class WebViewManager(
         // token that native creates only when THIS view's DownloadListener
         // fires, so a page cannot write files to Download on its own.
         view.addJavascriptInterface(BlobDownloadBridge(), BLOB_BRIDGE_NAME)
+        if (!isPopup) view.addJavascriptInterface(DirectWatchBridge(accountId), "MuseDirectWatch")
         // Downloads: WebView has no built-in handling, so tapping a ZIP
         // attachment in a chat used to do nothing at all. The system
         // DownloadManager saves to the public Download folder (no storage
@@ -1804,6 +1816,7 @@ class WebViewManager(
                 }
             }
             checkErrorPage(accountId, view)
+            view.evaluateJavascript(scripts.directWatch, null)
             // Re-apply the stored opt-in (document-start may carry a value
             // baked in before a toggle) and collect queued clicks.
             val aaNow = store.account(accountId)

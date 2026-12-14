@@ -155,6 +155,7 @@ class MainActivity : Activity() {
     }
 
     private var pendingOpenGroupId: String? = null
+    private var pendingOpenAccountId: String? = null
     private val threadRendered = HashMap<String, Pair<Int, View>>()
     private val finishedAtByMessage = HashMap<String, Long>()
     private val seenActiveMessages = HashSet<String>()
@@ -165,6 +166,9 @@ class MainActivity : Activity() {
         setIntent(intent)
         intent.getStringExtra("openGroupId")?.let { gid ->
             if (::store.isInitialized && store.group(gid) != null) show(Screen.Thread(gid))
+        }
+        intent.getStringExtra("openAccountId")?.let { aid ->
+            if (::store.isInitialized && store.account(aid) != null) show(Screen.Account(aid))
         }
     }
 
@@ -210,6 +214,58 @@ class MainActivity : Activity() {
         } catch (e: Exception) { }
     }
 
+    private fun directNotifEnabled(): Boolean =
+        getSharedPreferences("prefs", MODE_PRIVATE).getBoolean("direct_notif", true)
+
+    private fun onDirectEvent(accountId: String, type: String, preview: String) {
+        if (!directNotifEnabled()) return
+        val acc = store.account(accountId) ?: return
+        // Looking at this very account: no notification needed.
+        if (appForeground && (screen as? Screen.Account)?.id == accountId) return
+        // Auto-approve will click it; only warn when it is off.
+        if (type == "approval" && acc.autoApprove) return
+        val title: String
+        val body: String
+        if (type == "approval") {
+            title = "${acc.name} butuh persetujuan"
+            body = "Ada kartu Allow/Approve menunggu di chat direct."
+        } else {
+            title = "${acc.name} membalas"
+            body = preview.replace("\n", " ").take(120).ifEmpty { "Balasan baru di chat direct." }
+        }
+        try {
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(android.app.NotificationChannel(
+                    "direct_replies", "Direct chat",
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT
+                ).apply { description = "Replies and approvals in direct chats" })
+            }
+            val open = android.content.Intent(this, MainActivity::class.java).apply {
+                putExtra("openAccountId", accountId)
+                flags = android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val pi = android.app.PendingIntent.getActivity(
+                this, ("direct:" + accountId).hashCode(), open,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (android.os.Build.VERSION.SDK_INT >= 26)
+                android.app.Notification.Builder(this, "direct_replies")
+            else @Suppress("DEPRECATION") android.app.Notification.Builder(this)
+            val notif = builder
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(android.app.Notification.BigTextStyle().bigText(body))
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(("direct:" + accountId).hashCode(), notif)
+        } catch (e: Exception) { }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ui = Ui(this)
@@ -239,6 +295,7 @@ class MainActivity : Activity() {
         engine = GroupEngine(store, webViews, scope) { refreshSoft() }
         engine.onMountChanged = { syncWebLayer() }
         engine.onRoundFinished = { gid, done, failed -> onRoundFinished(gid, done, failed) }
+        webViews.onDirectEvent = { accountId, type, preview -> onDirectEvent(accountId, type, preview) }
         webViews.onAutoApproveClick = { entry ->
             val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date(entry.at))
@@ -246,6 +303,7 @@ class MainActivity : Activity() {
             refreshSoft()
         }
         intent?.getStringExtra("openGroupId")?.let { pendingOpenGroupId = it }
+        intent?.getStringExtra("openAccountId")?.let { pendingOpenAccountId = it }
         webViews.protectedIds = {
             val ids = mutableSetOf<String>()
             (screen as? Screen.Account)?.let { ids.add(it.id) }
@@ -317,6 +375,10 @@ class MainActivity : Activity() {
             pendingOpenGroupId = null
             if (store.group(gid) != null) show(Screen.Thread(gid))
         }
+        pendingOpenAccountId?.let { aid ->
+            pendingOpenAccountId = null
+            if (store.account(aid) != null) show(Screen.Account(aid))
+        }
         maybeCheckForUpdate()
         // Foreground auto-approve watcher tick: keep hidden pages for
         // ON accounts mounted behind the UI (dashboard included, no
@@ -344,7 +406,10 @@ class MainActivity : Activity() {
         }
     }
 
+    private var appForeground = false
+
     override fun onResume() {
+        appForeground = true
         super.onResume()
         activityResumed = true
         if (!mainReady) return
@@ -355,6 +420,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        appForeground = false
         activityResumed = false
         super.onPause()
     }
@@ -1279,6 +1345,34 @@ class MainActivity : Activity() {
         // Backup, then Auto-approve last: both static full-width.
         // (With no accounts, Group Chats already added the 24dp gap.)
 
+        col.addView(ui.sectionLabel("Notifikasi"))
+        col.addView(ui.spacer(8))
+        val notifInner = ui.column()
+        notifInner.addView(ui.label("Notifikasi chat direct", 17f, ui.text, true))
+        notifInner.addView(ui.spacer(6))
+        notifInner.addView(ui.mutedLabel(
+            "HP ngabari kalau ada balasan selesai atau kartu persetujuan muncul di chat direct " +
+                "akun mana pun — tap notifnya langsung buka akun itu. Nggak bunyi kalau kamu lagi " +
+                "buka akun yang sama. Kartu persetujuan cuma dikabari kalau auto-approve akun itu mati.", 13f))
+        notifInner.addView(ui.spacer(10))
+        val notifOn = directNotifEnabled()
+        notifInner.addView(ui.button(
+            if (notifOn) "Notifikasi: ON \u2713" else "Notifikasi: OFF",
+            primary = notifOn) {
+            val now = !directNotifEnabled()
+            getSharedPreferences("prefs", MODE_PRIVATE).edit()
+                .putBoolean("direct_notif", now).apply()
+            if (now && android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 53)
+            }
+            show(Screen.Settings)
+        }, ui.lp(ui.match))
+        col.addView(ui.cardView(notifInner))
+        col.addView(ui.spacer(20))
         col.addView(ui.sectionLabel("Backup"))
         col.addView(ui.spacer(8))
         col.addView(ui.cardView(backupInner) { backupMenu() })
