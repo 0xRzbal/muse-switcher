@@ -73,15 +73,22 @@ class WebViewManager(
     val scripts: Scripts,
     private val scope: CoroutineScope
 ) {
+    init {
+        try {
+            DESKTOP_UA = android.webkit.WebSettings.getDefaultUserAgent(context)
+                .replace("; wv", "")
+        } catch (e: Exception) { }
+    }
     companion object {
         const val MUSE_URL = "https://muse.ai"
-        // Same desktop UA as iOS, so muse.ai serves the real desktop UI.
-        // User-Agent Client Hints metadata (WebSettingsCompat
-        // .setUserAgentMetadata) is deliberately NOT set: its builder
-        // surface could not be verified signature-exact for this build,
-        // and a mismatched UA-CH set is worse than Chromium's default.
-        const val DESKTOP_UA =
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+        // Android Chrome UA (bal, 14 Dec: Meta login mail read
+        // "Safari, Mac OS X" from his Android phone — an inconsistent
+        // device signal). Derived from the device's own WebView UA
+        // with the "; wv" WebView marker removed, so version numbers
+        // stay truthful. muse.ai layout is viewport-responsive, so
+        // the phone UI is unchanged.
+        @Volatile var DESKTOP_UA: String =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         /** Diagnostic log tag: host + decision only, never a full URL. */
         const val NAV_TAG = "MuseSwitcherNav"
         /** JavascriptInterface name for blob downloads (token-gated). */
