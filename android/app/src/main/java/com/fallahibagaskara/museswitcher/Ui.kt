@@ -31,6 +31,7 @@ import android.widget.TextView
  * green/orange/red quota bars.
  */
 class Ui(val activity: Activity) {
+    companion object { private val animatedBarKeys = HashSet<String>() }
     val dark: Boolean =
         (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -290,7 +291,10 @@ class Ui(val activity: Activity) {
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             animator?.cancel()
-            animator = android.animation.ValueAnimator.ofFloat(0f, remainingPercent.coerceIn(0, 100).toFloat()).apply {
+            val target = remainingPercent.coerceIn(0, 100)
+            val key = "$target/${colorOverride ?: 0}"
+            if (!animatedBarKeys.add(key)) { shown = target.toFloat(); invalidate(); return }
+            animator = android.animation.ValueAnimator.ofFloat(0f, target.toFloat()).apply {
                 duration = 650
                 interpolator = android.view.animation.DecelerateInterpolator()
                 addUpdateListener { shown = it.animatedValue as Float; invalidate() }

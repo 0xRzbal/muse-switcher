@@ -431,14 +431,26 @@ class MainActivity : Activity() {
             is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
         }
         // rzbal fork: two-tab shell (Chat / Grup) on the top-level screens.
+        // Tab roots are cached and reused while their data signature is
+        // unchanged, so switching tabs never rebuilds the whole screen.
         val shown: View
         if (s == Screen.Dashboard || s == Screen.Groups) {
-            val root = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundColor(ui.bg)
+            val sig = if (s == Screen.Dashboard) currentDashboardSignature() else currentGroupsSignature()
+            val cached = cachedTabRoots[s]
+            val root: View
+            if (cached != null && cached.first == sig) {
+                root = cached.second
+                (root.parent as? ViewGroup)?.removeView(root)
+            } else {
+                val fresh = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(ui.bg)
+                }
+                fresh.addView(view, LinearLayout.LayoutParams(ui.match, 0, 1f))
+                fresh.addView(bottomNav(s == Screen.Groups))
+                cachedTabRoots[s] = sig to fresh
+                root = fresh
             }
-            root.addView(view, LinearLayout.LayoutParams(ui.match, 0, 1f))
-            root.addView(bottomNav(s == Screen.Groups))
             uiLayer.addView(root, FrameLayout.LayoutParams(ui.match, ui.match))
             shown = root
         } else {
@@ -454,11 +466,16 @@ class MainActivity : Activity() {
             topLevel -> -ui.dp(28).toFloat()
             else -> ui.dp(28).toFloat()
         }
+        val tabSwitch = topLevel && prevTop
         shown.alpha = 0f
-        shown.translationX = dx
-        shown.translationY = ui.dp(6).toFloat()
+        shown.translationX = if (tabSwitch) 0f else dx
+        shown.translationY = if (tabSwitch) 0f else ui.dp(6).toFloat()
+        shown.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         shown.animate().alpha(1f).translationX(0f).translationY(0f)
-            .setDuration(200).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            .setDuration(if (tabSwitch) 150 else 220)
+            .setInterpolator(android.view.animation.DecelerateInterpolator())
+            .withEndAction { shown.setLayerType(View.LAYER_TYPE_NONE, null) }
+            .start()
         refreshAutoApproveWatch()
         syncWebLayer()
     }
@@ -537,6 +554,19 @@ class MainActivity : Activity() {
     }
 
     private var dashboardSignature: String = ""
+    private var cachedTabRoots = HashMap<Screen, Pair<String, View>>()
+
+    private fun currentGroupsSignature(): String {
+        val sb = StringBuilder()
+        for (g in store.groups) {
+            sb.append(g.id).append(':').append(g.name).append(':')
+                .append(g.members.size).append(':').append(g.messages.size).append(':')
+                .append(g.messages.lastOrNull()?.date ?: 0).append(':')
+                .append(g.messages.lastOrNull()?.content?.hashCode() ?: 0).append('|')
+        }
+        sb.append(engine.runningGroupId ?: "-")
+        return sb.toString()
+    }
 
     private fun currentDashboardSignature(): String {
         val sb = StringBuilder()
