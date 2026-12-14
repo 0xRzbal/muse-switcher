@@ -2479,13 +2479,7 @@ class MainActivity : Activity() {
             else show(Screen.GroupSettings(null))
         }, ui.lp(ui.wrap))
         col.addView(titleRow)
-        col.addView(ui.spacer(16))
         col.addView(ui.spacer(14))
-        col.addView(ui.button("+ Grup baru", primary = true) {
-            if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
-            else show(Screen.GroupSettings(null))
-        }, ui.lp(ui.match))
-        col.addView(ui.spacer(16))
         if (store.groups.isEmpty()) {
             val empty = ui.column()
             empty.gravity = Gravity.CENTER_HORIZONTAL
