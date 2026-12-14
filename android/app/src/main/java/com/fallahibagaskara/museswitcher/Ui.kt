@@ -284,7 +284,7 @@ class Ui(val activity: Activity) {
 
     /** Quota bar: remaining percent, filled with what is LEFT, colored
      *  like iOS (green > 30, orange > 10, red below). */
-    fun quotaBar(remainingPercent: Int, heightDp: Int = 8, colorOverride: Int? = null): View = object : View(activity) {
+    fun quotaBar(remainingPercent: Int, heightDp: Int = 8, colorOverride: Int? = null, barKey: String = ""): View = object : View(activity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var shown = 0f
         private var animator: android.animation.ValueAnimator? = null
@@ -292,7 +292,9 @@ class Ui(val activity: Activity) {
             super.onAttachedToWindow()
             animator?.cancel()
             val target = remainingPercent.coerceIn(0, 100)
-            val key = "$target/${colorOverride ?: 0}"
+            // Keyed per bar (account + kind), not just by value: two
+            // accounts at the same percent must each animate once.
+            val key = "$barKey/$target/${colorOverride ?: 0}"
             if (!animatedBarKeys.add(key)) { shown = target.toFloat(); invalidate(); return }
             animator = android.animation.ValueAnimator.ofFloat(0f, target.toFloat()).apply {
                 duration = 650

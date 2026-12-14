@@ -417,45 +417,50 @@ class MainActivity : Activity() {
         threadChips = null; threadActions = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         uiLayer.removeAllViews()
-        val view = when (s) {
-            Screen.Dashboard -> { dashboardSignature = currentDashboardSignature(); dashboardScreen() }
-            Screen.AddAccount -> addAccountScreen()
-            Screen.Manage -> manageScreen()
-            Screen.Tutorial -> tutorialScreen()
-            Screen.ProxyTutorial -> proxyTutorialScreen()
-            is Screen.Proxy -> proxyScreen(s.id)
-            Screen.Groups -> groupsScreen()
-            Screen.Settings -> settingsScreen()
-            is Screen.Account -> accountScreen(s.id)
-            is Screen.Thread -> threadScreen(s.groupId)
-            is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
-        }
         // rzbal fork: two-tab shell (Chat / Grup) on the top-level screens.
         // Tab roots are cached and reused while their data signature is
-        // unchanged, so switching tabs never rebuilds the whole screen.
+        // unchanged. The signature is checked BEFORE building: building
+        // the screen and then discarding it on a cache hit still paid
+        // full construction (cards, bars, avatar loads) on every switch.
+        val tabSig: String? = when (s) {
+            Screen.Dashboard -> currentDashboardSignature()
+            Screen.Groups -> currentGroupsSignature()
+            else -> null
+        }
+        val tabHit = tabSig?.let { sig -> cachedTabRoots[s]?.takeIf { it.first == sig }?.second }
         val shown: View
-        if (s == Screen.Dashboard || s == Screen.Groups) {
-            val sig = if (s == Screen.Dashboard) currentDashboardSignature() else currentGroupsSignature()
-            val cached = cachedTabRoots[s]
-            val root: View
-            if (cached != null && cached.first == sig) {
-                root = cached.second
-                (root.parent as? ViewGroup)?.removeView(root)
-            } else {
+        if (tabHit != null) {
+            (tabHit.parent as? ViewGroup)?.removeView(tabHit)
+            uiLayer.addView(tabHit, FrameLayout.LayoutParams(ui.match, ui.match))
+            shown = tabHit
+        } else {
+            val view = when (s) {
+                Screen.Dashboard -> { dashboardSignature = currentDashboardSignature(); dashboardScreen() }
+                Screen.AddAccount -> addAccountScreen()
+                Screen.Manage -> manageScreen()
+                Screen.Tutorial -> tutorialScreen()
+                Screen.ProxyTutorial -> proxyTutorialScreen()
+                is Screen.Proxy -> proxyScreen(s.id)
+                Screen.Groups -> groupsScreen()
+                Screen.Settings -> settingsScreen()
+                is Screen.Account -> accountScreen(s.id)
+                is Screen.Thread -> threadScreen(s.groupId)
+                is Screen.GroupSettings -> groupSettingsScreen(s.groupId)
+            }
+            if (tabSig != null) {
                 val fresh = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setBackgroundColor(ui.bg)
                 }
                 fresh.addView(view, LinearLayout.LayoutParams(ui.match, 0, 1f))
                 fresh.addView(bottomNav(s == Screen.Groups))
-                cachedTabRoots[s] = sig to fresh
-                root = fresh
+                cachedTabRoots[s] = tabSig to fresh
+                uiLayer.addView(fresh, FrameLayout.LayoutParams(ui.match, ui.match))
+                shown = fresh
+            } else {
+                uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
+                shown = view
             }
-            uiLayer.addView(root, FrameLayout.LayoutParams(ui.match, ui.match))
-            shown = root
-        } else {
-            uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
-            shown = view
         }
         // rzbal fork: gentle screen transitions (forward slides in,
         // back slides back, tab switches crossfade).
@@ -556,13 +561,40 @@ class MainActivity : Activity() {
     private var dashboardSignature: String = ""
     private var cachedTabRoots = HashMap<Screen, Pair<String, View>>()
 
+    /** Coarse age bucket matching Ui.relativeTime granularity, so a
+     *  cached card's "dicek X lalu" text and stale highlight refresh
+     *  as time passes instead of freezing at build time. */
+    private fun ageBucket(millis: Long): Long {
+        if (millis <= 0) return -1
+        val diff = System.currentTimeMillis() - millis
+        return when {
+            diff < 60_000 -> 0
+            diff < 3_600_000 -> diff / 60_000
+            diff < 86_400_000 -> 100 + diff / 3_600_000
+            else -> 200 + diff / 86_400_000
+        }
+    }
+
     private fun currentGroupsSignature(): String {
         val sb = StringBuilder()
         for (g in store.groups) {
             sb.append(g.id).append(':').append(g.name).append(':')
-                .append(g.members.size).append(':').append(g.messages.size).append(':')
-                .append(g.messages.lastOrNull()?.date ?: 0).append(':')
-                .append(g.messages.lastOrNull()?.content?.hashCode() ?: 0).append('|')
+                .append(g.workflowMode.label).append(':')
+            // Member identity, not just count: the card shows member
+            // names and an avatar stack, so swapping a member (same
+            // count) or renaming an account must rebuild the card.
+            for (m in g.members) {
+                val a = store.account(m.accountId)
+                sb.append(m.accountId).append('=').append(a?.name ?: "?").append('@')
+                    .append(a?.avatarUrl?.hashCode() ?: 0).append('#')
+                    .append(a?.colorHex ?: "-").append(',')
+            }
+            val last = g.messages.lastOrNull()
+            sb.append(':').append(g.messages.size).append(':')
+                .append(last?.date ?: 0).append(':')
+                .append(last?.content?.hashCode() ?: 0).append(':')
+                .append(last?.senderName ?: "-").append(':')
+                .append(last?.isUser ?: false).append('|')
         }
         sb.append(engine.runningGroupId ?: "-")
         return sb.toString()
@@ -576,13 +608,25 @@ class MainActivity : Activity() {
                 .append(acc.cookies.size).append(':')
                 .append(acc.proxy?.badgeText ?: "-").append(':')
                 .append(acc.autoApprove).append(':')
-                .append(acc.avatarUrl ?: "-").append('|')
+                .append(acc.autoApproveModeLabel).append(':')
+                .append(acc.avatarUrl ?: "-").append(':')
+                .append(acc.colorHex).append(':')
+                .append(acc.email ?: "-").append(':')
+                .append(ageBucket(acc.lastOpenedAt ?: 0)).append('|')
             val q = store.quota[acc.id]
             sb.append(q?.checkedAt ?: 0).append(':')
+                .append(ageBucket(q?.checkedAt ?: 0)).append(':')
                 .append(q?.planRemainingPercent ?: -1).append(':')
                 .append(q?.extraRemainingPercent ?: -1).append(':')
+                .append(q?.planLabel ?: "-").append(':')
+                .append(q?.extraLabel ?: "-").append(':')
+                .append(q?.planSubtext ?: "-").append(':')
+                .append(q?.extraValue ?: "-").append(':')
                 .append(webViews.quota.isRefreshing(acc.id)).append('|')
         }
+        // The Grup tab dot reflects a running round; without this the
+        // cached Chat root keeps a stale dot state across tab switches.
+        sb.append(engine.runningGroupId ?: "-").append('|')
         sb.append(updateInfo?.version ?: "-")
         return sb.toString()
     }
@@ -733,7 +777,7 @@ class MainActivity : Activity() {
             }
             col.addView(r)
             if (remaining != null) {
-                col.addView(ui.spacer(6)); col.addView(ui.quotaBar(remaining))
+                col.addView(ui.spacer(6)); col.addView(ui.quotaBar(remaining, barKey = acc.id + ":" + (label ?: "quota")))
             }
             val detail = listOfNotNull(
                 if (remaining != null) value?.takeIf { it.isNotBlank() } else null,
@@ -924,7 +968,7 @@ class MainActivity : Activity() {
                         lr.addView(ui.label("$pct%", 12f, ui.quotaColor(pct), true))
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
-                        inner.addView(ui.quotaBar(pct, 7))
+                        inner.addView(ui.quotaBar(pct, 7, barKey = acc.id + ":plan"))
                     }
                     snap.extraRemainingPercent?.let { pct ->
                         inner.addView(ui.spacer(7))
@@ -938,7 +982,7 @@ class MainActivity : Activity() {
                         lr.addView(ui.label("$pct%", 12f, ui.extraColor(pct), true))
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
-                        inner.addView(ui.quotaBar(pct, 5, ui.extraColor(pct)))
+                        inner.addView(ui.quotaBar(pct, 5, ui.extraColor(pct), acc.id + ":extra"))
                     }
 
                 }
