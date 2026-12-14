@@ -82,6 +82,12 @@
     }
     return false;
   }
+  const ACK_RE = /(sebentar|lagi dibuka|lagi gw|working|browser|membuka|mengecek|tunggu|proses)/i;
+  function stabilityNeeded(text) {
+    // Acks ("sebentar, lagi dibuka...") can sit still while a tool
+    // step runs without a stop button; give those a longer leash.
+    return ACK_RE.test(text.slice(-160)) ? 4000 : 900;
+  }
   function baseline(text, el) {
     baselined = true;
     lastNodeEl = el || null;
@@ -117,7 +123,7 @@
       prevLen = text.length;
       lastText = text;
       lastChangeAt = Date.now();
-    } else if (text.length > 0 && Date.now() - lastChangeAt >= 2500) {
+    } else if (text.length > 0 && Date.now() - lastChangeAt >= stabilityNeeded(text)) {
       const h = hash(text);
       if (h !== notifiedHash && (sawGenerating || growthSteps >= 2)) {
         notifiedHash = h;
@@ -138,11 +144,11 @@
   const obs = new MutationObserver(() => {
     if (pending) return;
     pending = true;
-    setTimeout(() => { pending = false; scan(); }, 500);
+    setTimeout(() => { pending = false; scan(); }, 120);
   });
   try {
     obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   } catch (_) { }
-  setInterval(scan, 3000);
+  setInterval(scan, 700);
   scan();
 })();

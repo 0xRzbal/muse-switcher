@@ -218,6 +218,25 @@ class MainActivity : Activity() {
         getSharedPreferences("prefs", MODE_PRIVATE).getBoolean("direct_notif", true)
 
     private fun onDirectEvent(accountId: String, type: String, preview: String) {
+        if (type == "test") {
+            val acc = store.account(accountId)
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(android.app.NotificationChannel(
+                    "direct_replies", "Direct chat",
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT
+                ).apply { description = "Replies and approvals in direct chats" })
+            }
+            val builder = if (android.os.Build.VERSION.SDK_INT >= 26)
+                android.app.Notification.Builder(this, "direct_replies")
+            else @Suppress("DEPRECATION") android.app.Notification.Builder(this)
+            nm.notify(424242, builder
+                .setContentTitle("Tes notifikasi Multi-Muse")
+                .setContentText("Kalau ini muncul, notifikasi chat direct siap. Akun contoh: ${acc?.name ?: "-"}")
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setAutoCancel(true).build())
+            return
+        }
         if (!directNotifEnabled()) return
         val acc = store.account(accountId) ?: return
         // Looking at this very account: no notification needed.
@@ -1378,6 +1397,20 @@ class MainActivity : Activity() {
                     arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 53)
             }
             show(Screen.Settings)
+        }, ui.lp(ui.match))
+        notifInner.addView(ui.spacer(8))
+        notifInner.addView(ui.button("Tes notifikasi sekarang") {
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 53)
+                toast("Izinkan notifikasi dulu, lalu tap Tes lagi.")
+            } else {
+                onDirectEvent(store.accounts.firstOrNull()?.id ?: "", "test", "")
+                toast("Notifikasi tes dikirim — cek panel notifikasi HP.")
+            }
         }, ui.lp(ui.match))
         col.addView(ui.cardView(notifInner))
         col.addView(ui.spacer(20))
