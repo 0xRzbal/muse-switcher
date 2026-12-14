@@ -63,7 +63,6 @@ class Scripts(private val context: Context) {
         context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }
 
     val quota: String = asset("quota.js")
-    val directWatch: String = asset("direct-watch.js")
     private val autoApproveTemplate: String = asset("auto-approve.js")
 
     /**
