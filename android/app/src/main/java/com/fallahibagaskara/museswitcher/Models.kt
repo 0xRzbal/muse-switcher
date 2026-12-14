@@ -249,6 +249,7 @@ data class AccountProxySettings(
 object RelayDefaults {
     const val HOST = "relay.rzbal.xyz"
     const val HTTP_PORT = 18082
+    const val SOCKS_PORT = 18081
 
     val password: String get() = BuildConfig.RELAY_PROXY_PASSWORD
     val available: Boolean get() = password.isNotEmpty()

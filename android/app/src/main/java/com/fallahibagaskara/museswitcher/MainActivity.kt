@@ -1956,9 +1956,15 @@ class MainActivity : Activity() {
         }
         httpChip = ui.chip("HTTP", type == ProxyType.HTTP) {
             type = ProxyType.HTTP; drawTypeChips()
+            if (hostInput.text.toString().trim() == RelayDefaults.HOST) {
+                portInput.setText(RelayDefaults.HTTP_PORT.toString())
+            }
         }
         socksChip = ui.chip("SOCKS5", type == ProxyType.SOCKS5) {
             type = ProxyType.SOCKS5; drawTypeChips()
+            if (hostInput.text.toString().trim() == RelayDefaults.HOST) {
+                portInput.setText(RelayDefaults.SOCKS_PORT.toString())
+            }
         }
         typeRow.addView(httpChip, ui.lp(0, weight = 1f, end = 8))
         typeRow.addView(socksChip, ui.lp(0, weight = 1f))
@@ -1970,7 +1976,7 @@ class MainActivity : Activity() {
             "Port", existing?.let { it.port.toString() } ?: "")
         portInput.inputType = android.text.InputType.TYPE_CLASS_NUMBER
         val userInput = ui.input("Username", existing?.username ?: "")
-        val passInput = ui.passwordInput("Password")
+        val passInput = ui.input("Password")
         col.addView(hostInput); col.addView(ui.spacer(10))
         col.addView(portInput); col.addView(ui.spacer(10))
         col.addView(userInput); col.addView(ui.spacer(10))
@@ -2071,9 +2077,7 @@ class MainActivity : Activity() {
             scope.launch {
                 var message = webViews.testProxy(settings, checked.second)
                 if (settings.type == ProxyType.SOCKS5 && !settings.username.isNullOrEmpty()) {
-                    message += "\nNote: this test can pass while the account page still " +
-                        "fails \u2014 Android's WebView cannot send a SOCKS5 password. " +
-                        "Use the provider's HTTP endpoint instead."
+                    message += "\nCatatan: SOCKS5 berpassword tidak bisa dipakai WebView Android \u2014 pakai HTTP untuk relay ini."
                 }
                 if (!webViews.proxySupported()) {
                     message += "\nWarning: this device's WebView does not support proxy " +
@@ -2086,7 +2090,7 @@ class MainActivity : Activity() {
         col.addView(testLabel)
         col.addView(ui.spacer(16))
 
-        col.addView(ui.button("Save", primary = true) {
+        col.addView(ui.button("Simpan", primary = true) {
             if (engine.isRunning) {
                 alert("Group round running",
                     "Wait for the group round to finish (or cancel it) before changing " +
@@ -2146,10 +2150,7 @@ class MainActivity : Activity() {
                 }
             }, ui.lp(ui.match))
         }
-        col.addView(ui.spacer(10))
-        col.addView(ui.mutedLabel(
-            "Saving reloads this account's page next time you open it, so the new route " +
-                "applies to everything. The login itself is kept.", 12f))
+
 
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
