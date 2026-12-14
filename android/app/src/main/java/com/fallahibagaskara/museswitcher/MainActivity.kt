@@ -616,7 +616,19 @@ class MainActivity : Activity() {
         }
         val hostLabel = ui.label("Sign in", 16f, ui.text, true)
         popupHostLabel = hostLabel
+        // rzbal fork: tap the header (or Copy) to copy the popup's link.
+        val copyLink = {
+            val url = activePopupView?.url
+            if (!url.isNullOrEmpty()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("link", url))
+                toast("Link disalin: $url")
+            }
+        }
+        hostLabel.setOnClickListener { copyLink() }
+        hostLabel.setOnLongClickListener { copyLink(); true }
         bar.addView(hostLabel, ui.lp(0, weight = 1f))
+        bar.addView(ui.button("Copy link") { copyLink() }, ui.lp(ui.wrap, end = 8))
         bar.addView(ui.button("Close") { webViews.closePopup(accountId) }, ui.lp(ui.wrap))
 
         val col = LinearLayout(this).apply {
