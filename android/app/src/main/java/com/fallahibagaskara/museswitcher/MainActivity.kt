@@ -1195,53 +1195,71 @@ class MainActivity : Activity() {
         col.addView(ui.spacer(20))
         // ---- Auto-approve audit (populated here, attached last) ----
         val aaInner = autoApproveInner
-        aaInner.addView(ui.label("Auto-approve", 17f, ui.text, true))
-        aaInner.addView(ui.spacer(12))
-        aaInner.addView(ui.mutedLabel(
-            "Off by default, per account (Manage accounts): Filtered clicks one-time “Allow” " +
-                "buttons but keeps payment, sending email/messages to people, delete-purpose, " +
-                "password/security and “Always allow” cards manual — publish/post/upload/schedule " +
-                "content is allowed. Full clicks every standard one-time “Allow”/“Approve” card " +
-                "whatever the task, payment/delete/password included; only “Always allow” is never " +
-                "clicked. While the app is in front, up to 4 auto-approve accounts are watched in " +
-                "hidden pages (rotating every 60 seconds when more are on), so you do not need to " +
-                "open each chat. The setting is local to this phone and is not included in cookie backups.", 13f))
-        aaInner.addView(ui.spacer(10))
-        val bgOn = AutoApproveService.isEnabled(this)
-        val aaAccounts = store.accounts.filter { it.autoApprove }
+        aaInner.addView(ui.label("Auto-approve — klik otomatis kartu Allow", 17f, ui.text, true))
+        aaInner.addView(ui.spacer(6))
+        val aaOnCount = store.accounts.count { it.autoApprove }
         aaInner.addView(ui.label(
-            if (bgOn) "🌙 Background mode ON — approvals keep working with the app closed"
-            else "🌙 Background mode OFF", 14f, if (bgOn) ui.warn else ui.text, true))
+            if (aaOnCount > 0) "Status: $aaOnCount dari ${store.accounts.size} akun AKTIF"
+            else "Status: belum ada akun yang aktif",
+            14f, if (aaOnCount > 0) 0xFF30D158.toInt() else ui.muted, true))
+        aaInner.addView(ui.spacer(8))
+        aaInner.addView(ui.mutedLabel(
+            "Di chat Muse sering muncul kartu persetujuan \u201CAllow / Approve\u201D. " +
+                "Kalau auto-approve aktif, app yang ngeklik tombol itu buat kamu.\n\n" +
+                "\u2022 Filtered — kartu biasa diklik otomatis; kartu bahaya (pembayaran, kirim " +
+                "email/pesan ke orang, hapus, password, \u201CAlways allow\u201D) tetap nunggu kamu.\n" +
+                "\u2022 Full — semua kartu Allow/Approve diklik, termasuk pembayaran/hapus/password. " +
+                "Cuma \u201CAlways allow\u201D yang nggak pernah diklik.", 13f))
+        aaInner.addView(ui.spacer(10))
+        aaInner.addView(ui.label("Status per akun", 14f, ui.text, true))
+        aaInner.addView(ui.spacer(6))
+        for (acc in store.accounts) {
+            val row = ui.row()
+            row.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f))
+            val st = ui.label(
+                if (acc.autoApprove) "${acc.autoApproveModeLabel.uppercase()} \u2713" else "Mati",
+                12f, if (acc.autoApprove) 0xFF30D158.toInt() else ui.muted, true)
+            st.background = ui.rounded(ui.card, 10,
+                if (acc.autoApprove) 0xFF30D158.toInt() else ui.line)
+            st.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
+            row.addView(st, ui.lp(ui.wrap))
+            aaInner.addView(row)
+            aaInner.addView(ui.spacer(6))
+        }
+        aaInner.addView(ui.button("Atur per akun di Kelola akun") {
+            manageSelected.clear(); show(Screen.Manage)
+        }, ui.lp(ui.match))
+        aaInner.addView(ui.spacer(14))
+        val bgOn = AutoApproveService.isEnabled(this)
+        aaInner.addView(ui.label(
+            if (bgOn) "\uD83C\uDF19 Background mode: ON" else "\uD83C\uDF19 Background mode: OFF",
+            14f, if (bgOn) ui.warn else ui.text, true))
         aaInner.addView(ui.spacer(4))
         aaInner.addView(ui.mutedLabel(
-            "Keeps the pages of auto-approve accounts alive in a foreground service " +
-                "(persistent notification, Stop button included), so approvals are clicked " +
-                "while you are away — even after closing the app from recents. It loads the " +
-                "muse.ai home page and opens the Approvals panel itself. Accounts with an active " +
-                "proxy are skipped in background mode (Android proxy is app-wide; their " +
-                "page is never fetched direct). Max ${AutoApproveService.MAX_ACCOUNTS} accounts. " +
-                "Uses some battery while on.", 13f))
+            "ON = auto-approve tetap jalan walau app ditutup (ada notif permanen + tombol Stop; " +
+                "makan baterai dikit). OFF = cuma jalan selagi app terbuka. " +
+                "Akun ber-proxy aktif dilewati di background mode.", 13f))
         aaInner.addView(ui.spacer(8))
         aaInner.addView(ui.button(
-            if (bgOn) "Turn off background mode" else "Turn on background mode"
+            if (bgOn) "Matikan background mode" else "Nyalakan background mode"
         ) { toggleBackgroundAutoApprove() }, ui.lp(ui.match))
-        if (aaAccounts.isEmpty()) {
-            aaInner.addView(ui.spacer(6))
-            aaInner.addView(ui.mutedLabel(
-                "No account has auto-approve on yet — turn it on per account in Manage first.", 13f))
-        }
+        aaInner.addView(ui.spacer(14))
+        aaInner.addView(ui.label("Klik terakhir", 14f, ui.text, true))
+        aaInner.addView(ui.spacer(4))
         if (store.autoApproveLog.isEmpty()) {
-            aaInner.addView(ui.spacer(8))
-            aaInner.addView(ui.mutedLabel("No auto-approvals logged yet.", 13f))
+            aaInner.addView(ui.mutedLabel(
+                "Belum ada klik tercatat. Begitu auto-approve ngeklik kartu, catatannya muncul di sini " +
+                    "dan toast \uD83D\uDEE1 nongol pas kejadian.", 13f))
         } else {
-            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+            val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
             for (entry in store.autoApproveLog.takeLast(10).reversed()) {
-                aaInner.addView(ui.spacer(8))
+                aaInner.addView(ui.spacer(4))
                 aaInner.addView(ui.label(
-                    "🛡 ${entry.accountName} · “${entry.label}” · ${fmt.format(Date(entry.at))}",
+                    "\uD83D\uDEE1 ${entry.accountName} \u00B7 \u201C${entry.label}\u201D \u00B7 ${fmt.format(Date(entry.at))}",
                     13f, ui.text))
             }
         }
+        aaInner.addView(ui.spacer(8))
 
         // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
         // Static full-width card above Auto-approve.
@@ -2114,7 +2132,8 @@ class MainActivity : Activity() {
             val acts = ui.row()
             acts.addView(ui.button("Proxy") { show(Screen.Proxy(acc.id)) }, ui.lp(0, weight = 1f, end = 6))
             acts.addView(ui.button(
-                if (acc.autoApprove) "Auto-approve: ${acc.autoApproveModeLabel}" else "Auto-approve: Off",
+                if (acc.autoApprove) "\uD83D\uDEE1 ${acc.autoApproveModeLabel.uppercase()} \u2713 \u203A"
+                else "\uD83D\uDEE1 Mati \u203A",
                 primary = acc.autoApprove
             ) { toggleAutoApprove(acc) }, ui.lp(0, weight = 1.4f, end = 6))
             acts.addView(ui.button("Nama") { renameAccount(acc) }, ui.lp(0, weight = 1f, end = 6))
@@ -2135,7 +2154,12 @@ class MainActivity : Activity() {
 
     private fun toggleAutoApprove(acc: MuseAccount) {
         val body = ui.column()
-        body.addView(ui.label("Auto-approve untuk ${acc.name}?", 18f, ui.text, true))
+        body.addView(ui.label("Auto-approve — ${acc.name}", 18f, ui.text, true))
+        body.addView(ui.spacer(4))
+        body.addView(ui.label(
+            if (acc.autoApprove) "Status sekarang: AKTIF (${acc.autoApproveModeLabel})"
+            else "Status sekarang: MATI",
+            14f, if (acc.autoApprove) 0xFF30D158.toInt() else ui.muted, true))
         body.addView(ui.spacer(8))
         body.addView(ui.mutedLabel(
             "Filtered: tombol \u201CAllow\u201D sekali-pakai diklik otomatis, termasuk publish/post/upload/jadwal. " +
@@ -2167,9 +2191,15 @@ class MainActivity : Activity() {
             dialog.dismiss()
             show(Screen.Manage)
         }
-        body.addView(ui.button("Filtered — kartu bahaya tetap manual", primary = true) { apply(0) }, ui.lp(ui.match))
+        val curFiltered = acc.autoApprove && !acc.autoApproveFull
+        val curFull = acc.autoApprove && acc.autoApproveFull
+        body.addView(ui.button(
+            (if (curFiltered) "\u2713 " else "") + "Filtered — kartu bahaya tetap manual",
+            primary = curFiltered) { apply(0) }, ui.lp(ui.match))
         body.addView(ui.spacer(8))
-        body.addView(ui.button("Full — izinkan semua") { apply(1) }, ui.lp(ui.match))
+        body.addView(ui.button(
+            (if (curFull) "\u2713 " else "") + "Full — izinkan semua",
+            primary = curFull) { apply(1) }, ui.lp(ui.match))
         if (acc.autoApprove) {
             body.addView(ui.spacer(8))
             body.addView(ui.button("Matikan auto-approve", dangerBtn = true) { apply(2) }, ui.lp(ui.match))
