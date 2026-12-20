@@ -95,7 +95,11 @@ class AutoApproveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        store = AppStore(this)
+        try { store = AppStore(this) } catch (e: Exception) {
+            CrashLog.write(this, "service onCreate", e)
+            stopSelf()
+            return
+        }
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel(
@@ -105,6 +109,19 @@ class AutoApproveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            return onStartCommandInner(intent, flags, startId)
+        } catch (e: Exception) {
+            CrashLog.write(this, "service onStartCommand", e)
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_ENABLED, false).apply()
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (ignored: Exception) { }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+    }
+
+    private fun onStartCommandInner(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             shutdown()
             return START_NOT_STICKY
@@ -189,8 +206,12 @@ class AutoApproveService : Service() {
     @Suppress("SetJavaScriptEnabled")
     private fun makeView(account: MuseAccount): WebView {
         val view = WebView(applicationContext)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            WebViewCompat.setProfile(view, account.id)
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                WebViewCompat.setProfile(view, account.id)
+            }
+        } catch (e: Exception) {
+            CrashLog.write(this, "service setProfile", e)
         }
         val s = view.settings
         s.javaScriptEnabled = true
@@ -237,6 +258,13 @@ class AutoApproveService : Service() {
         ticking = true
         val tick = object : Runnable {
             override fun run() {
+                try { tick() } catch (e: Exception) {
+                    CrashLog.write(this@AutoApproveService, "service tick", e)
+                }
+                if (running) handler.postDelayed(this, 5000) else ticking = false
+            }
+
+            private fun tick() {
                 if (!running) { ticking = false; return }
                 // Accounts/settings may have changed while backgrounded.
                 store = AppStore(this@AutoApproveService)
@@ -259,7 +287,6 @@ class AutoApproveService : Service() {
                         drainLog(id, view)
                     } catch (e: Exception) { }
                 }
-                handler.postDelayed(this, 5000)
             }
         }
         handler.postDelayed(tick, 5000)

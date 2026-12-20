@@ -216,6 +216,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            CrashLog.write(this, "uncaught on ${thread.name}", e)
+            prevHandler?.uncaughtException(thread, e)
+        }
         ui = Ui(this)
         store = AppStore(this)
         ensureWgPorts()
@@ -1650,6 +1655,29 @@ class MainActivity : Activity() {
             "Pindah akun antar-device tanpa login ulang", bkInner, collapsible = true, startExpanded = false) { backupMenu() })
         col.addView(ui.spacer(16))
 
+        val crashText = CrashLog.read(this)
+        if (crashText.isNotEmpty()) {
+            val crInner = ui.column()
+            crInner.addView(ui.mutedLabel(
+                "Ada crash tercatat. Salin teks ini dan kirim ke nian buat dibenerin.", 12f))
+            crInner.addView(ui.spacer(8))
+            crInner.addView(ui.label(crashText.take(3000), 10f, ui.muted))
+            crInner.addView(ui.spacer(10))
+            crInner.addView(ui.row().apply {
+                addView(ui.button("Salin laporan") {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("crash", crashText))
+                    toast("Laporan crash disalin.")
+                }, ui.lp(0, weight = 1f, end = 8))
+                addView(ui.button("Hapus") {
+                    CrashLog.clear(this@MainActivity)
+                    show(Screen.Settings)
+                }, ui.lp(0, weight = 1f))
+            })
+            col.addView(ui.sectionCard("!", "#FF453A", "Laporan crash",
+                "Catatan error terakhir", crInner, collapsible = true, startExpanded = true))
+            col.addView(ui.spacer(16))
+        }
         col.addView(ui.mutedLabel(
             "Multi-Muse ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
@@ -2247,6 +2275,18 @@ class MainActivity : Activity() {
     }
 
     private fun toggleBackgroundAutoApprove(
+        chip: android.widget.TextView,
+        btn: android.widget.Button
+    ) {
+        try {
+            toggleBackgroundAutoApproveInner(chip, btn)
+        } catch (e: Exception) {
+            CrashLog.write(this, "toggleBackgroundAutoApprove", e)
+            toast("Background mode error: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun toggleBackgroundAutoApproveInner(
         chip: android.widget.TextView,
         btn: android.widget.Button
     ) {
