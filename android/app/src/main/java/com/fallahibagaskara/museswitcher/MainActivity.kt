@@ -1253,9 +1253,15 @@ class MainActivity : Activity() {
         subChip.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
         titleCol.addView(subChip, ui.lp(ui.wrap))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
-        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
-        titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.dp(46)))
+        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 38) { manageSelected.clear(); show(Screen.Manage) }.apply {
+            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
+        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
+        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 38) { show(Screen.Settings) }.apply {
+            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
+        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
+        titleRow.addView(ui.iconBtn("+", sizeDp = 38) { show(Screen.AddAccount) }.apply {
+            background = ui.rounded(ui.accent, 19); setTextColor(android.graphics.Color.WHITE); textSize = 18f
+        }, ui.lp(ui.dp(46), ui.dp(38)))
         col.addView(titleRow)
         col.addView(ui.spacer(16))
 
@@ -3497,8 +3503,12 @@ class MainActivity : Activity() {
         gSub.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
         titleCol.addView(gSub, ui.lp(ui.wrap))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
-        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
+        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 38) { manageSelected.clear(); show(Screen.Manage) }.apply {
+            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
+        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
+        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 38) { show(Screen.Settings) }.apply {
+            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
+        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
         titleRow.addView(ui.button("+", primary = true) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
@@ -3626,18 +3636,18 @@ class MainActivity : Activity() {
         col.addView(chipScroll)
 
         val composer = ui.input("Pesan…  @all atau @nama", multiline = true, minLines = 1)
-        composer.background = ui.rounded(ui.card, 24, ui.line)
+        composer.background = ui.rounded(ui.card, 21, ui.line)
         composer.maxLines = 4
-        composer.setPadding(ui.dp(16), ui.dp(11), ui.dp(16), ui.dp(11))
-        composer.minHeight = ui.dp(46)
+        composer.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+        composer.minHeight = ui.dp(42)
         threadComposer = composer
         val inputRow = ui.row()
         inputRow.gravity = Gravity.BOTTOM
-        inputRow.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(14))
-        val atBtn = ui.button("@") { mentionPicker(groupId) }
-        atBtn.background = ui.rounded(ui.card, 23, ui.line)
-        atBtn.setPadding(0, 0, 0, 0)
-        inputRow.addView(atBtn, ui.lp(ui.dp(46), ui.dp(46), end = 8))
+        inputRow.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(12))
+        val atBtn = ui.iconBtn("@", sizeDp = 42) { mentionPicker(groupId) }.apply {
+            background = ui.rounded(ui.card, 21, ui.line); textSize = 15f
+        }
+        inputRow.addView(atBtn, ui.lp(ui.dp(42), ui.dp(42), end = 8))
         inputRow.addView(composer, ui.lp(0, weight = 1f))
         val actions = ui.row()
         threadActions = actions
@@ -3707,10 +3717,13 @@ class MainActivity : Activity() {
         threadActions?.let { actions ->
             actions.removeAllViews()
             if (engine.isRunning) {
-                actions.addView(ui.button("Cancel", dangerBtn = true) { engine.cancel() },
-                    ui.lp(ui.wrap, ui.dp(46)))
+                actions.addView(ui.button("Cancel", dangerBtn = true) { engine.cancel() }.apply {
+                    minHeight = ui.dp(42); minimumHeight = ui.dp(42)
+                    background = ui.rounded(ui.danger, 21)
+                }, ui.lp(ui.wrap, ui.dp(42)))
             } else {
                 actions.addView(ui.button("Send", primary = true) {
+                    // (height aligned below)
                     haptic(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                     if (android.os.Build.VERSION.SDK_INT >= 33 &&
                         checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -3726,7 +3739,10 @@ class MainActivity : Activity() {
                         threadComposer?.setText("")
                         updateThread(groupId, scrollToBottom = true)
                     }
-                }, ui.lp(ui.wrap, ui.dp(46)))
+                }.apply {
+                    minHeight = ui.dp(42); minimumHeight = ui.dp(42)
+                    background = ui.rounded(ui.accent, 21)
+                }, ui.lp(ui.wrap, ui.dp(42)))
             }
         }
         if (scrollToBottom || engine.isRunning) {

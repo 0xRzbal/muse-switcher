@@ -213,11 +213,11 @@ class Ui(val activity: Activity) {
     }
 
     fun chip(s: String, selected: Boolean, onClick: () -> Unit): Button = Button(activity).apply {
-        text = s; isAllCaps = false; textSize = 13f
-        background = if (selected) rounded(accent, 20) else rounded(card, 20, line)
+        text = s; isAllCaps = false; textSize = 12.5f
+        background = if (selected) rounded(accent, 15) else rounded(card, 15, line)
         setTextColor(if (selected) Color.WHITE else this@Ui.text)
-        setPadding(dp(14), dp(6), dp(14), dp(6))
-        minHeight = dp(38); minimumHeight = dp(38)
+        setPadding(dp(12), dp(4), dp(12), dp(4))
+        minHeight = dp(30); minimumHeight = dp(30)
         pressFeedback(this)
         setOnClickListener { onClick() }
     }
