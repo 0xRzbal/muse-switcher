@@ -217,12 +217,13 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ui = Ui(this)
         store = AppStore(this)
+        ensureWgPorts()
         // WireGuard tunnels for accounts that use them (bg, fail-closed:
         // proxy points at the local SOCKS5 whether or not it is up yet).
         Thread {
             for (acc in store.accounts) {
                 if (acc.wgConfName != null && acc.proxy?.enabled == true) {
-                    WireGuardManager.start(this, acc.id)
+                    WireGuardManager.start(this, acc.id, wgPortOf(acc))
                 }
             }
         }.start()
@@ -955,6 +956,40 @@ class MainActivity : Activity() {
         popupLayer?.visibility = View.GONE
     }
 
+    /** This account's WireGuard tunnel port (allocated, legacy hash as fallback). */
+    private fun wgPortOf(acc: MuseAccount): Int =
+        if (acc.wgPort > 0) acc.wgPort else WireGuardManager.portFor(acc.id)
+
+    /**
+     * Give every WireGuard account a unique tunnel port. v1.12.76
+     * derived the port from a hash into 400 slots, so two accounts
+     * could share one port and route through each other's tunnel;
+     * adopt the stored local proxy port when it is free, reallocate
+     * on collision, and keep the proxy pointed at the final port.
+     */
+    private fun ensureWgPorts() {
+        val used = mutableSetOf<Int>()
+        var changed = false
+        for (acc in store.accounts) {
+            if (acc.wgConfName == null) continue
+            var p = acc.wgPort
+            if (p <= 0) {
+                val px = acc.proxy
+                p = if (px != null && px.host == "127.0.0.1" && px.type == ProxyType.SOCKS5) px.port else 0
+            }
+            if (p <= 0 || p in used) {
+                p = WireGuardManager.allocatePort(used, probeOpen = false)
+            }
+            if (acc.wgPort != p) { acc.wgPort = p; changed = true }
+            used.add(p)
+            val px = acc.proxy
+            if (px != null && px.host == "127.0.0.1" && px.type == ProxyType.SOCKS5 && px.port != p) {
+                acc.proxy = px.copy(port = p); changed = true
+            }
+        }
+        if (changed) store.saveAccounts()
+    }
+
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     private fun alert(title: String, message: String) {
@@ -1460,12 +1495,11 @@ class MainActivity : Activity() {
             val r = ui.row()
             r.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f))
             val cur = acc.wgConfName
-            val running = cur != null && WireGuardManager.isRunning(acc.id) &&
-                WireGuardManager.isPortOpen(WireGuardManager.portFor(acc.id))
+            val running = cur != null && WireGuardManager.isPortOpen(wgPortOf(acc))
             r.addView(ui.badge(
                 when { cur == null -> "Tidak pakai"; running -> "$cur ✓"; else -> cur },
                 cur != null))
-            r.setOnClickListener { wgAssignDialog(acc) }
+            r.setOnClickListener { wgDialogFromManage = false; wgAssignDialog(acc) }
             r.isClickable = true
             wgInner.addView(r)
         }
@@ -1488,6 +1522,7 @@ class MainActivity : Activity() {
         return ui.scroll(page)
     }
 
+    private var wgDialogFromManage = false
     private fun wgAssignDialog(acc: MuseAccount) {
         val names = WireGuardManager.listLib(this)
         val body = ui.column()
@@ -1506,17 +1541,22 @@ class MainActivity : Activity() {
                 dialog.dismiss()
                 if (WireGuardManager.assignLib(this, acc.id, name)) {
                     acc.wgConfName = name
-                    val port = WireGuardManager.portFor(acc.id)
+                    val usedPorts = store.accounts
+                        .filter { it.id != acc.id && it.wgPort > 0 }.map { it.wgPort }.toSet()
+                    val port = if (acc.wgPort > 0 && acc.wgPort !in usedPorts) acc.wgPort
+                        else WireGuardManager.allocatePort(usedPorts, probeOpen = true)
+                    acc.wgPort = port
                     acc.proxy = AccountProxySettings(
                         enabled = true, type = ProxyType.SOCKS5,
                         host = "127.0.0.1", port = port, username = null)
                     store.saveAccounts()
+                    webViews.onProxySaved(acc)
                     Thread {
-                        val ok = WireGuardManager.start(this, acc.id)
+                        val ok = WireGuardManager.start(this, acc.id, port)
                         runOnUiThread {
                             toast(if (ok) "VPN ${acc.name} aktif ($name)."
                             else "VPN ${acc.name} belum jalan. ${WireGuardManager.logTail(this, acc.id)}")
-                            show(Screen.Settings)
+                            show(if (wgDialogFromManage) Screen.Manage else Screen.Settings)
                         }
                     }.start()
                 }
@@ -1526,12 +1566,19 @@ class MainActivity : Activity() {
         if (acc.wgConfName != null) {
             body.addView(ui.button("Tidak pakai VPN", dangerBtn = true) {
                 dialog.dismiss()
+                val wasLocalWg = acc.proxy?.let {
+                    it.host == "127.0.0.1" && it.type == ProxyType.SOCKS5 && it.port == wgPortOf(acc)
+                } == true
                 WireGuardManager.remove(this, acc.id)
                 acc.wgConfName = null
-                acc.proxy = acc.proxy?.copy(enabled = false)
+                acc.wgPort = 0
+                // Back to Direct: never leave a proxy aimed at the
+                // dead tunnel port, enabled or not.
+                if (wasLocalWg) acc.proxy = null else acc.proxy = acc.proxy?.copy(enabled = false)
                 store.saveAccounts()
+                webViews.onProxySaved(acc)
                 toast("VPN dimatikan untuk ${acc.name}.")
-                show(Screen.Settings)
+                show(if (wgDialogFromManage) Screen.Manage else Screen.Settings)
             }, ui.lp(ui.match))
             body.addView(ui.spacer(8))
         }
@@ -2368,6 +2415,20 @@ class MainActivity : Activity() {
             ) { toggleAutoApprove(acc) }, ui.lp(0, weight = 1.4f, end = 6))
             acts.addView(ui.button("Nama") { renameAccount(acc) }, ui.lp(0, weight = 1f))
             inner.addView(acts)
+            // VPN toggle right in Manage (bal, 20 Dec): tap = pick a
+            // library config / turn off; state readable at a glance.
+            inner.addView(ui.spacer(8))
+            val wgOn = acc.wgConfName != null
+            val wgRunning = wgOn && WireGuardManager.isRunning(acc.id) &&
+                WireGuardManager.isPortOpen(WireGuardManager.portFor(acc.id))
+            inner.addView(ui.button(
+                when {
+                    wgRunning -> "\uD83C\uDF10 VPN ${acc.wgConfName} \u2713 \u203A"
+                    wgOn -> "\uD83C\uDF10 VPN ${acc.wgConfName} (belum jalan) \u203A"
+                    else -> "\uD83C\uDF10 VPN Mati \u203A"
+                },
+                primary = wgRunning
+            ) { wgDialogFromManage = true; wgAssignDialog(acc) }, ui.lp(ui.match))
             col.addView(ui.compactCard(inner))
             col.addView(ui.spacer(8))
         }
@@ -2456,13 +2517,18 @@ class MainActivity : Activity() {
         // points this account's proxy at its local SOCKS5.
         col.addView(ui.label("WireGuard (.conf)", 15f, ui.text, true))
         col.addView(ui.spacer(6))
-        val wgPort = WireGuardManager.portFor(acc.id)
+        val wgPort = wgPortOf(acc)
+        val proxyPointsWg = acc.proxy?.let {
+            it.enabled && it.type == ProxyType.SOCKS5 && it.host == "127.0.0.1" && it.port == wgPort
+        } == true
         val wgStatus = ui.mutedLabel(
             when {
                 acc.wgConfName == null -> "Belum ada file .conf untuk akun ini."
-                WireGuardManager.isRunning(acc.id) && WireGuardManager.isPortOpen(wgPort) ->
-                    "VPN aktif: ${acc.wgConfName} · SOCKS5 127.0.0.1:$wgPort"
-                else -> "Config tersimpan: ${acc.wgConfName} · VPN belum jalan."
+                !proxyPointsWg ->
+                    "Config tersimpan: ${acc.wgConfName} \u00b7 proxy akun belum menunjuk ke VPN ini. Ketuk Nyalakan VPN untuk memasangnya."
+                WireGuardManager.isPortOpen(wgPort) ->
+                    "VPN aktif: ${acc.wgConfName} \u00b7 SOCKS5 127.0.0.1:$wgPort"
+                else -> "Config tersimpan: ${acc.wgConfName} \u00b7 VPN belum jalan."
             }, 13f)
         col.addView(wgStatus)
         col.addView(ui.spacer(8))
@@ -2473,8 +2539,15 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(8))
             val wgRow = ui.row()
             wgRow.addView(ui.button("Nyalakan VPN") {
+                // Nyalakan = use this VPN: point the account proxy at
+                // the tunnel's local SOCKS5, then start the tunnel.
+                acc.proxy = AccountProxySettings(
+                    enabled = true, type = ProxyType.SOCKS5,
+                    host = "127.0.0.1", port = wgPort, username = null)
+                store.saveAccounts()
+                webViews.onProxySaved(acc)
                 Thread {
-                    val ok = WireGuardManager.start(this, acc.id)
+                    val ok = WireGuardManager.start(this, acc.id, wgPort)
                     runOnUiThread {
                         toast(if (ok) "VPN ${acc.name} aktif (127.0.0.1:$wgPort)."
                         else "VPN gagal jalan. ${WireGuardManager.logTail(this, acc.id)}")
@@ -2483,10 +2556,19 @@ class MainActivity : Activity() {
                 }.start()
             }, ui.lp(0, weight = 1f, end = 8))
             wgRow.addView(ui.button("Hapus .conf") {
+                val wasLocalWg = acc.proxy?.let {
+                    it.host == "127.0.0.1" && it.type == ProxyType.SOCKS5 && it.port == wgPort
+                } == true
                 WireGuardManager.remove(this, acc.id)
                 acc.wgConfName = null
+                acc.wgPort = 0
+                // Never leave the proxy pointing at the dead tunnel
+                // port: the account goes back to Direct.
+                if (wasLocalWg) acc.proxy = null
                 store.saveAccounts()
-                toast("WireGuard dihapus untuk ${acc.name}.")
+                webViews.onProxySaved(acc)
+                toast(if (wasLocalWg) "WireGuard dihapus untuk ${acc.name}. Akun kembali Direct."
+                    else "WireGuard dihapus untuk ${acc.name}.")
                 show(Screen.Proxy(acc.id))
             }, ui.lp(0, weight = 1f))
             col.addView(wgRow)
@@ -2896,13 +2978,18 @@ class MainActivity : Activity() {
                 val err = WireGuardManager.saveConf(this, accId, text)
                 if (err != null) { alert("Config ditolak", err); return }
                 acc.wgConfName = uri.lastPathSegment ?: "wireguard.conf"
-                val port = WireGuardManager.portFor(accId)
+                val usedPorts = store.accounts
+                    .filter { it.id != accId && it.wgPort > 0 }.map { it.wgPort }.toSet()
+                val port = if (acc.wgPort > 0 && acc.wgPort !in usedPorts) acc.wgPort
+                    else WireGuardManager.allocatePort(usedPorts, probeOpen = true)
+                acc.wgPort = port
                 acc.proxy = AccountProxySettings(
                     enabled = true, type = ProxyType.SOCKS5,
                     host = "127.0.0.1", port = port, username = null)
                 store.saveAccounts()
+                webViews.onProxySaved(acc)
                 Thread {
-                    val ok = WireGuardManager.start(this, accId)
+                    val ok = WireGuardManager.start(this, accId, port)
                     runOnUiThread {
                         toast(if (ok) "VPN ${acc.name} aktif. Proxy akun ini: SOCKS5 127.0.0.1:$port."
                         else "Config tersimpan, tapi VPN belum jalan. ${WireGuardManager.logTail(this, accId)}")

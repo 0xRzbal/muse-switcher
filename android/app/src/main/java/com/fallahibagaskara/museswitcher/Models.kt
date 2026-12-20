@@ -116,7 +116,9 @@ data class MuseAccount(
     /** rzbal fork: agent avatar image URL scraped from muse.ai. */
     var avatarUrl: String? = null,
     /** rzbal fork: WireGuard .conf imported for this account (name only; file lives in filesDir/wg). */
-    var wgConfName: String? = null
+    var wgConfName: String? = null,
+    /** rzbal fork: unique local SOCKS5 port of this account's WireGuard tunnel (0 = unallocated). */
+    var wgPort: Int = 0
 ) {
     /** Badge wording for the account card. */
     val autoApproveModeLabel: String
@@ -135,6 +137,7 @@ data class MuseAccount(
         o.put("autoApproveFull", autoApproveFull)
         avatarUrl?.let { o.put("avatarUrl", it) }
         wgConfName?.let { o.put("wgConfName", it) }
+        if (wgPort > 0) o.put("wgPort", wgPort)
         return o
     }
 
@@ -160,7 +163,8 @@ data class MuseAccount(
                 // Absent in older accounts.json: ON meant Filtered.
                 autoApproveFull = o.optBoolean("autoApproveFull", false),
                 avatarUrl = o.optString("avatarUrl").ifEmpty { null },
-                wgConfName = o.optString("wgConfName").ifEmpty { null }
+                wgConfName = o.optString("wgConfName").ifEmpty { null },
+                wgPort = o.optInt("wgPort", 0)
             )
         }
     }
@@ -219,7 +223,8 @@ data class AccountProxySettings(
                 "nl" -> "NL relay"
                 else -> "FR relay"
             }
-        } else "Dedicated proxy \u00b7 ${type.label} $host:$port"
+        } else if (host == "127.0.0.1") "VPN \u00b7 WireGuard"
+        else "Dedicated proxy \u00b7 ${type.label} $host:$port"
 
     fun toJson(): JSONObject {
         val o = JSONObject()

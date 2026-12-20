@@ -20,8 +20,24 @@ object WireGuardManager {
     fun confFile(context: Context, accountId: String): File =
         File(File(context.filesDir, "wg").apply { mkdirs() }, "$accountId.conf")
 
+    /** Legacy hash port (v1.12.76); only a fallback before allocation. */
     fun portFor(accountId: String): Int =
         18100 + (accountId.hashCode() and 0x7fffffff) % 400
+
+    /**
+     * Lowest free tunnel port >= 18100 not in [usedPorts]. Ports must
+     * be unique per account: a shared port would route one account
+     * through another account's tunnel. With [probeOpen], ports that
+     * already answer on localhost are skipped too (import time).
+     */
+    fun allocatePort(usedPorts: Set<Int>, probeOpen: Boolean): Int {
+        var p = 18100
+        while (p < 20100) {
+            if (p !in usedPorts && (!probeOpen || !isPortOpen(p))) return p
+            p++
+        }
+        return p
+    }
 
     fun isPortOpen(port: Int): Boolean = try {
         Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 400); true }
@@ -57,10 +73,13 @@ object WireGuardManager {
         return f
     }
 
-    /** Start the tunnel for an account; true when SOCKS5 answers. */
-    fun start(context: Context, accountId: String): Boolean {
-        val port = portFor(accountId)
+    /** Start the tunnel for an account on its unique [port]; true when SOCKS5 answers. */
+    fun start(context: Context, accountId: String, port: Int): Boolean {
         if (isRunning(accountId) && isPortOpen(port)) return true
+        // A wireproxy from a previous app process can outlive it and
+        // still serve this account's unique port: adopt it instead of
+        // launching a duplicate that fails to bind.
+        if (!processes.containsKey(accountId) && isPortOpen(port)) return true
         stop(accountId)
         if (!confFile(context, accountId).exists()) return false
         val bin = File(context.applicationInfo.nativeLibraryDir, "libwireproxy.so")
