@@ -2184,17 +2184,18 @@ class MainActivity : Activity() {
         val snap = store.quota[acc.id]
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) }, ui.lp(0, weight = 1f, end = 8))
-        bar.addView(ui.button("↻") {
-            // Make sure this account's route is the applied one
-            // before its page fetches quota through it.
+        bar.addView(ui.button("⌂") { view.loadUrl(WebViewManager.MUSE_URL) }, ui.lp(ui.wrap, end = 8))
+        bar.addView(ui.button("⟳") {
+            view.clearCache(false)
+            view.reload()
+            // Refresh the quota reading through the account's route too.
             scope.launch {
                 if (webViews.prepareProxyFor(acc)) {
                     webViews.quota.refresh(acc.id, view, force = true)
                 }
             }
-            toast("Checking quota…")
-        }, ui.lp(ui.wrap, end = 8))
-        bar.addView(ui.button("⌂") { view.loadUrl(WebViewManager.MUSE_URL) }, ui.lp(ui.wrap))
+            toast("Refresh ${acc.name}")
+        }, ui.lp(ui.wrap))
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
