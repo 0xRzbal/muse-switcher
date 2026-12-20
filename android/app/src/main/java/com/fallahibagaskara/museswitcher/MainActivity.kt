@@ -2344,10 +2344,13 @@ class MainActivity : Activity() {
             setBackgroundColor(ui.card)
             setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
         }
-        bar.addView(ui.button("\u2039") { show(Screen.Dashboard) }, ui.lp(ui.wrap, end = 8))
+        bar.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+        bar.addView(ui.button("\u2039") { show(Screen.Dashboard) },
+            ui.lp(ui.dp(56), ui.dp(48), end = 10))
         val snap = store.quota[acc.id]
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
-        bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) }, ui.lp(0, weight = 1f, end = 8))
+        bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) },
+            ui.lp(0, ui.dp(48), weight = 1f, end = 10))
         bar.addView(ui.button("↻") {
             view.clearCache(false)
             view.reload()
@@ -2358,7 +2361,7 @@ class MainActivity : Activity() {
                 }
             }
             toast("Refresh ${acc.name}")
-        }, ui.lp(ui.wrap))
+        }, ui.lp(ui.dp(56), ui.dp(48)))
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
