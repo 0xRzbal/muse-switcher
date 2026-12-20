@@ -68,7 +68,24 @@ object WireGuardManager {
     private fun wireproxyConfig(context: Context, accountId: String, port: Int): File {
         val raw = confFile(context, accountId).readText()
         // wireproxy wants the WG sections plus a [Socks5] section.
-        val adapted = raw.trimEnd() + "\n\n[Socks5]\nBindAddress = 127.0.0.1:$port\n"
+        // Its netstack is happiest IPv4-only on Android: drop v6
+        // addresses/DNS/routes from Proton-style dual-stack configs.
+        val v4 = raw.lines().joinToString("\n") { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("Address", true) && t.contains('=') ->
+                    "Address = " + t.substringAfter('=').split(',').map { it.trim() }
+                        .filter { !it.contains(':') }.joinToString(", ")
+                t.startsWith("DNS", true) && t.contains('=') ->
+                    "DNS = " + t.substringAfter('=').split(',').map { it.trim() }
+                        .filter { !it.contains(':') }.joinToString(", ")
+                t.startsWith("AllowedIPs", true) && t.contains('=') ->
+                    "AllowedIPs = " + t.substringAfter('=').split(',').map { it.trim() }
+                        .filter { !it.contains(':') }.joinToString(", ")
+                else -> line
+            }
+        }
+        val adapted = v4.trimEnd() + "\n\n[Socks5]\nBindAddress = 127.0.0.1:$port\n"
         val f = File(File(context.filesDir, "wg").apply { mkdirs() }, "$accountId.wireproxy.conf")
         f.writeText(adapted)
         return f
@@ -173,6 +190,6 @@ object WireGuardManager {
     fun logTail(context: Context, accountId: String): String {
         val f = File(context.filesDir, "wg/$accountId.log")
         if (!f.exists()) return ""
-        return try { f.readLines().takeLast(4).joinToString("\n") } catch (e: Exception) { "" }
+        return try { f.readLines().takeLast(12).joinToString("\n") } catch (e: Exception) { "" }
     }
 }

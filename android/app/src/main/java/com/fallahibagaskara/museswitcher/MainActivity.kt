@@ -1564,8 +1564,9 @@ class MainActivity : Activity() {
                     Thread {
                         val ok = WireGuardManager.start(this, acc.id, port)
                         runOnUiThread {
-                            toast(if (ok) "VPN ${acc.name} aktif ($name)."
-                            else "VPN ${acc.name} belum jalan. ${WireGuardManager.logTail(this, acc.id)}")
+                            if (ok) toast("VPN ${acc.name} aktif ($name).")
+                            else alert("VPN ${acc.name} belum jalan",
+                                WireGuardManager.logTail(this, acc.id).ifEmpty { "Tidak ada log." })
                             show(if (wgDialogFromManage) Screen.Manage else Screen.Settings)
                         }
                     }.start()
@@ -2558,8 +2559,9 @@ class MainActivity : Activity() {
                 Thread {
                     val ok = WireGuardManager.start(this, acc.id, wgPort)
                     runOnUiThread {
-                        toast(if (ok) "VPN ${acc.name} aktif (127.0.0.1:$wgPort)."
-                        else "VPN gagal jalan. ${WireGuardManager.logTail(this, acc.id)}")
+                        if (ok) toast("VPN ${acc.name} aktif (127.0.0.1:$wgPort).")
+                        else alert("VPN gagal jalan",
+                            WireGuardManager.logTail(this, acc.id).ifEmpty { "Tidak ada log." })
                         show(Screen.Proxy(acc.id))
                     }
                 }.start()
