@@ -676,6 +676,13 @@ class MainActivity : Activity() {
         }
         refreshAutoApproveWatch()
         syncWebLayer()
+        // WG tunnels that died with the previous process restart here,
+        // after the screen is up — never during view construction.
+        if (s == Screen.Manage || s == Screen.Settings) {
+            uiLayer.postDelayed({
+                for (acc in store.accounts) ensureWgRunning(acc)
+            }, 350)
+        }
     }
 
     /**
@@ -1214,9 +1221,9 @@ class MainActivity : Activity() {
         subChip.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
         titleCol.addView(subChip, ui.lp(ui.wrap))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 46) { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.wrap, end = 8))
-        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 46) { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
-        titleRow.addView(ui.iconBtn("+", primary = true, sizeDp = 46) { show(Screen.AddAccount) }, ui.lp(ui.wrap))
+        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
+        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
+        titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.dp(46)))
         col.addView(titleRow)
         col.addView(ui.spacer(16))
 
@@ -1445,7 +1452,6 @@ class MainActivity : Activity() {
             val r = ui.row()
             r.addView(ui.accountAvatar(acc, 30))
             r.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f, start = 10))
-            ensureWgRunning(acc)
             val cur = acc.wgConfName
             val running = cur != null && WireGuardManager.isPortOpen(wgPortOf(acc))
             r.addView(ui.stateChip(
@@ -2467,7 +2473,6 @@ class MainActivity : Activity() {
             r.addView(ui.accountAvatar(acc, 44))
             val nameCol = ui.column()
             nameCol.addView(ui.label(acc.name, 16f, ui.text, true))
-            ensureWgRunning(acc)
             val wgOn = acc.wgConfName != null
             val wgRunning = wgOn && WireGuardManager.isPortOpen(wgPortOf(acc))
             val routeText = when {
@@ -3278,12 +3283,12 @@ class MainActivity : Activity() {
         gSub.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
         titleCol.addView(gSub, ui.lp(ui.wrap))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 46) { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.wrap, end = 8))
-        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 46) { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
-        titleRow.addView(ui.iconBtn("+", primary = true, sizeDp = 46) {
+        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
+        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
+        titleRow.addView(ui.button("+", primary = true) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
-        }, ui.lp(ui.wrap))
+        }, ui.lp(ui.dp(46)))
         col.addView(titleRow)
         col.addView(ui.spacer(14))
         if (store.groups.isEmpty()) {

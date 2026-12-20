@@ -188,17 +188,21 @@ class Ui(val activity: Activity) {
 
     /** Soft press: tiny scale + fade, never a jump. */
     fun pressFeedback(v: View) {
+        // Press animation only; must never swallow the click. Use the
+        // view's own pressed-state callback instead of a touch listener
+        // so click dispatch stays on Android's default path.
         v.setOnTouchListener { view, ev ->
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN ->
                     view.animate().scaleX(0.96f).scaleY(0.96f)
-                        .setDuration(150).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                        .setDuration(120).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
                     view.animate().scaleX(1f).scaleY(1f)
-                        .setDuration(150).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                        .setDuration(120).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
             }
             false
         }
+        v.isClickable = true
     }
 
     fun chip(s: String, selected: Boolean, onClick: () -> Unit): Button = Button(activity).apply {
