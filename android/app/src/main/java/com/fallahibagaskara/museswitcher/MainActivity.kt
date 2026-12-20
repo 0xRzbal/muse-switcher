@@ -1589,11 +1589,6 @@ class MainActivity : Activity() {
             addView(aaSummaryLabel, ui.lp(0, weight = 1f))
             addView(aaSummaryChip)
         })
-        aaInner.addView(ui.spacer(8))
-        aaInner.addView(ui.mutedLabel(
-            "App ngeklik kartu \u201CAllow / Approve\u201D buat kamu. Sekali ketuk tombol \uD83D\uDEE1 " +
-                "di Kelola akun = FULL aktif; ketuk lagi = mati. FULL mengklik semua kartu, " +
-                "termasuk pembayaran/hapus/password — cuma \u201CAlways allow\u201D yang nggak pernah diklik.", 13f))
         aaInner.addView(ui.spacer(12))
         aaInner.addView(ui.divider())
         aaInner.addView(ui.spacer(10))
@@ -1622,12 +1617,7 @@ class MainActivity : Activity() {
             addView(ui.label("\uD83C\uDF19 Background mode", 14f, ui.text, true), ui.lp(0, weight = 1f))
             addView(bgChip)
         })
-        aaInner.addView(ui.spacer(4))
-        aaInner.addView(ui.mutedLabel(
-            "ON = auto-approve tetap jalan walau app ditutup (notif permanen + tombol Stop; " +
-                "makan baterai dikit). OFF = cuma jalan selagi app terbuka. " +
-                "Akun ber-proxy aktif dilewati di background mode.", 13f))
-        aaInner.addView(ui.spacer(8))
+        aaInner.addView(ui.spacer(10))
         val bgBtn = ui.button(
             if (bgOn) "Matikan background mode" else "Nyalakan background mode",
             primary = !bgOn
