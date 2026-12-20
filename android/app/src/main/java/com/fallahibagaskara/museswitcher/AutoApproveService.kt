@@ -117,9 +117,18 @@ class AutoApproveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundCompat(notification(accounts.map { it.name }))
+        try {
+            startForegroundCompat(notification(accounts.map { it.name }))
+        } catch (e: Exception) {
+            // Never take the app down because the system refused the
+            // foreground start: clear the flag and stop quietly.
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_ENABLED, false).apply()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         running = true
-        syncViews(accounts)
+        try { syncViews(accounts) } catch (e: Exception) { }
         startTicking()
         return START_STICKY
     }
@@ -170,7 +179,7 @@ class AutoApproveService : Service() {
         }
         for (acc in accounts) {
             if (views.containsKey(acc.id)) continue
-            views[acc.id] = makeView(acc)
+            try { views[acc.id] = makeView(acc) } catch (e: Exception) { }
         }
         // Refresh notification text with current account names.
         val nm = getSystemService(NotificationManager::class.java)

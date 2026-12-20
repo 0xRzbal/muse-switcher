@@ -1034,15 +1034,21 @@ class MainActivity : Activity() {
     }
 
     private fun alert(title: String, message: String) {
-        styleDialog(AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setPositiveButton("OK", null).create()).show()
+        if (isFinishing || isDestroyed) return
+        try {
+            styleDialog(AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                .setPositiveButton("OK", null).create()).show()
+        } catch (e: Exception) { /* window gone; never crash for a dialog */ }
     }
 
     private fun confirm(title: String, message: String, action: String, onYes: () -> Unit) {
-        styleDialog(AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton(action) { _, _ -> onYes() }
-            .create()).show()
+        if (isFinishing || isDestroyed) return
+        try {
+            styleDialog(AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(action) { _, _ -> onYes() }
+                .create()).show()
+        } catch (e: Exception) { /* window gone; never crash for a dialog */ }
     }
 
     private fun header(title: String, back: (() -> Unit)? = null): View {
@@ -2259,9 +2265,45 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
         ) {
+            // Wait for the permission answer before starting anything:
+            // starting the service and popping the battery dialog while
+            // the system permission dialog is up crashed the app
+            // (BadToken) and made the screen jump around.
+            pendingBgChip = chip; pendingBgBtn = btn
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 51)
+            return
         }
-        AutoApproveService.start(this)
+        startBackgroundMode(chip, btn)
+    }
+
+    private var pendingBgChip: android.widget.TextView? = null
+    private var pendingBgBtn: android.widget.Button? = null
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 51) return
+        val chip = pendingBgChip; val btn = pendingBgBtn
+        pendingBgChip = null; pendingBgBtn = null
+        if (chip == null || btn == null) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            startBackgroundMode(chip, btn)
+        } else {
+            toast("Background mode butuh izin notifikasi — tetap mati.")
+        }
+    }
+
+    private fun startBackgroundMode(
+        chip: android.widget.TextView,
+        btn: android.widget.Button
+    ) {
+        try {
+            AutoApproveService.start(this)
+        } catch (e: Exception) {
+            toast("Background mode gagal nyala: ${e.message ?: "error"}")
+            return
+        }
         toast("Background auto-approve on. A persistent notification shows it is running.")
         ui.restyleStateChip(chip, "ON", true)
         ui.restyleButton(btn, "Matikan background mode", false)
