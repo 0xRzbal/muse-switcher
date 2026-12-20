@@ -123,7 +123,9 @@ data class MuseAccount(
     var wgTz: String? = null,
     var wgLat: Double = 0.0,
     var wgLng: Double = 0.0,
-    var wgCountry: String? = null
+    var wgCountry: String? = null,
+    /** rzbal fork: seed of this account's generated Muse avatar (-1 = unassigned). */
+    var avatarSeed: Int = -1
 ) {
     /** Badge wording for the account card. */
     val autoApproveModeLabel: String
@@ -146,6 +148,7 @@ data class MuseAccount(
         wgTz?.let { o.put("wgTz", it) }
         if (wgLat != 0.0 || wgLng != 0.0) { o.put("wgLat", wgLat); o.put("wgLng", wgLng) }
         wgCountry?.let { o.put("wgCountry", it) }
+        if (avatarSeed >= 0) o.put("avatarSeed", avatarSeed)
         return o
     }
 
@@ -176,7 +179,8 @@ data class MuseAccount(
                 wgTz = o.optString("wgTz").ifEmpty { null },
                 wgLat = o.optDouble("wgLat", 0.0),
                 wgLng = o.optDouble("wgLng", 0.0),
-                wgCountry = o.optString("wgCountry").ifEmpty { null }
+                wgCountry = o.optString("wgCountry").ifEmpty { null },
+                avatarSeed = o.optInt("avatarSeed", -1)
             )
         }
     }

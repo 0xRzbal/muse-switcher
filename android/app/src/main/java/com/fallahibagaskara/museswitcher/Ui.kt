@@ -245,7 +245,23 @@ class Ui(val activity: Activity) {
         frame.addView(avatar(acc.name, acc.colorHex, sizeDp),
             android.widget.FrameLayout.LayoutParams(size, size))
         val url = acc.avatarUrl
-        if (!url.isNullOrEmpty()) {
+        if (acc.avatarSeed >= 0) {
+            // Generated Muse avatar: unique per account, always present.
+            val img = android.widget.ImageView(activity).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL; setColor(line)
+                }
+                foreground = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), Color.argb(26, 255, 255, 255))
+                }
+                setImageBitmap(AvatarGen.bitmap(acc.avatarSeed, size * 2))
+            }
+            frame.addView(img, android.widget.FrameLayout.LayoutParams(size, size))
+        } else if (!url.isNullOrEmpty()) {
             val img = android.widget.ImageView(activity).apply {
                 scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
                 background = GradientDrawable().apply {

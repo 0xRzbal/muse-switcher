@@ -571,6 +571,8 @@ class MainActivity : Activity() {
             Screen.Groups -> currentGroupsSignature()
             else -> null
         }
+        if (s == Screen.Dashboard || s == Screen.Groups ||
+            s == Screen.Manage || s == Screen.Settings) ensureAvatars()
         val shown: View
         if (tabSig != null) {
             if (tabShell == null) {
@@ -1404,6 +1406,24 @@ class MainActivity : Activity() {
                 else if (screen == Screen.Manage) show(Screen.Manage)
             }
         }.start()
+    }
+
+    /** Give every account its own generated Muse avatar (unique look:
+     *  fur, accessory, outfit, background). Runs on app start and
+     *  whenever account lists render, so new/imported accounts get
+     *  one automatically. */
+    private fun ensureAvatars() {
+        val used = store.accounts.filter { it.avatarSeed >= 0 }
+            .map { AvatarGen.comboKey(it.avatarSeed) }.toMutableSet()
+        var changed = false
+        for (acc in store.accounts) {
+            if (acc.avatarSeed >= 0) continue
+            val base = (acc.id.hashCode() and 0x7fffffff) % 100000
+            acc.avatarSeed = AvatarGen.assignSeed(used, base)
+            used.add(AvatarGen.comboKey(acc.avatarSeed))
+            changed = true
+        }
+        if (changed) store.saveAccounts()
     }
 
     private fun settingsScreen(): View {
