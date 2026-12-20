@@ -2337,16 +2337,22 @@ class MainActivity : Activity() {
         }
 
         val col = ui.column()
-        col.addView(header("Add account") { show(Screen.Dashboard) })
-        col.addView(ui.spacer(16))
-        col.addView(nameInput); col.addView(ui.spacer(10)); col.addView(emailInput)
-        col.addView(ui.spacer(10)); col.addView(proxyInput)
-        col.addView(ui.spacer(16))
-        col.addView(ui.label("Sign in here", 16f, ui.text, true))
+        col.addView(header("Tambah akun") { show(Screen.Dashboard) })
         col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel("After creating the account, muse.ai opens in its own isolated view. Sign in once — your session is saved automatically."))
-        col.addView(ui.spacer(10))
-        col.addView(ui.button("Create and sign in", primary = true) {
+        col.addView(ui.mutedLabel("Akun baru mulai sebagai Direct. Proxy/VPN bisa diatur setelahnya.", 12f))
+        col.addView(ui.spacer(16))
+
+        val newInner = ui.column()
+        newInner.addView(nameInput)
+        newInner.addView(ui.spacer(10))
+        newInner.addView(emailInput)
+        newInner.addView(ui.spacer(10))
+        newInner.addView(proxyInput)
+        newInner.addView(ui.spacer(12))
+        newInner.addView(ui.mutedLabel(
+            "Setelah dibuat, muse.ai terbuka di view terisolasi akun ini. Login sekali — sesi tersimpan otomatis.", 13f))
+        newInner.addView(ui.spacer(10))
+        newInner.addView(ui.button("Buat & login", primary = true) {
             val n = named() ?: return@button
             val parsed = parsedProxy() ?: return@button
             val acc = MuseAccount(
@@ -2360,15 +2366,19 @@ class MainActivity : Activity() {
             // IdP host muse.ai sends it to.
             webViews.armAuthFlow(acc.id)
             show(Screen.Account(acc.id))
-        })
-        col.addView(ui.spacer(24))
-        col.addView(ui.label("Or import cookies", 16f, ui.text, true))
-        col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel("JSON array, Netscape cookies.txt, or a raw name=value; header. Cookies are your login — never send them to anyone."))
-        col.addView(ui.spacer(10))
-        col.addView(cookieInput)
-        col.addView(ui.spacer(10))
-        col.addView(ui.button("Import cookies", primary = true) {
+        }, ui.lp(ui.match))
+
+        col.addView(ui.sectionCard("\u2795", "#30D158", "Akun baru",
+            "Buat akun lalu login di dalamnya", newInner))
+        col.addView(ui.spacer(16))
+
+        val impInner = ui.column()
+        impInner.addView(ui.mutedLabel(
+            "JSON array, Netscape cookies.txt, atau header name=value;. Cookies adalah login kamu — jangan kirim ke siapa pun.", 13f))
+        impInner.addView(ui.spacer(10))
+        impInner.addView(cookieInput)
+        impInner.addView(ui.spacer(10))
+        impInner.addView(ui.button("Import cookies", primary = true) {
             val n = named() ?: return@button
             val cookies = CookieLogic.parseCookieInput(cookieInput.text.toString())
             if (cookies.isEmpty()) {
@@ -2379,16 +2389,20 @@ class MainActivity : Activity() {
             val parsed = parsedProxy() ?: return@button
             createImportedAccount(
                 n, emailInput.text.toString().trim().ifEmpty { null }, cookies, parsed)
-        })
-        col.addView(ui.spacer(10))
+        }, ui.lp(ui.match))
+
+        impInner.addView(ui.spacer(10))
         val r = ui.row()
-        r.addView(ui.button("Choose a file…") { pickImportFile() }, ui.lp(0, weight = 1f, end = 8))
-        r.addView(ui.button("How do I get cookies?") { show(Screen.Tutorial) }, ui.lp(0, weight = 1f))
-        col.addView(r)
-        col.addView(ui.spacer(10))
-        col.addView(ui.mutedLabel("A file can be a Muse Switcher plain backup (all accounts, duplicates skipped) or one account's cookies."))
+        r.addView(ui.button("Pilih file…") { pickImportFile() }, ui.lp(0, weight = 1f, end = 8))
+        r.addView(ui.button("Cara dapat cookies?") { show(Screen.Tutorial) }, ui.lp(0, weight = 1f))
+        impInner.addView(r)
+        impInner.addView(ui.spacer(10))
+        impInner.addView(ui.mutedLabel(
+            "File bisa berupa plain backup Muse Switcher (semua akun, duplikat dilewati) atau cookies satu akun.", 12f))
+        col.addView(ui.sectionCard("\uD83C\uDF6A", "#FF9F0A", "Import cookies",
+            "Pindah sesi dari app lain tanpa login ulang", impInner))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 
@@ -2594,7 +2608,7 @@ class MainActivity : Activity() {
         wgInner.addView(ui.spacer(10))
         wgInner.addView(ui.button("Kelola di Pengaturan \u2192 WireGuard") {
             show(Screen.Settings)
-        }, ui.lp(ui.match)))
+        }, ui.lp(ui.match))
         if (acc.wgConfName != null) {
             wgInner.addView(ui.spacer(8))
             val wgRow = ui.row()
@@ -3235,15 +3249,19 @@ class MainActivity : Activity() {
         val col = ui.column()
         val titleRow = ui.row()
         val titleCol = ui.column()
-        titleCol.addView(ui.title("Grup", 26f))
-        titleCol.addView(ui.mutedLabel("${store.groups.size} grup", 13f))
+        titleCol.addView(ui.title("Grup", 28f))
+        val gSub = ui.label(
+            if (store.groups.isEmpty()) "Belum ada grup" else "${store.groups.size} grup", 12f, ui.muted, true)
+        gSub.background = ui.rounded(ui.card, 12, ui.line)
+        gSub.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
+        titleCol.addView(gSub, ui.lp(ui.wrap))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
-        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
-        titleRow.addView(ui.button("+", primary = true) {
+        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 46) { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.wrap, end = 8))
+        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 46) { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
+        titleRow.addView(ui.iconBtn("+", primary = true, sizeDp = 46) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
-        }, ui.lp(ui.dp(46)))
+        }, ui.lp(ui.wrap))
         col.addView(titleRow)
         col.addView(ui.spacer(14))
         if (store.groups.isEmpty()) {
@@ -3264,13 +3282,13 @@ class MainActivity : Activity() {
             val stack = android.widget.FrameLayout(this)
             val memberAccs = group.members.mapNotNull { store.account(it.accountId) }.take(3)
             memberAccs.forEachIndexed { i, mAcc ->
-                val av = ui.accountAvatar(mAcc, 30)
-                val lp = android.widget.FrameLayout.LayoutParams(ui.dp(30), ui.dp(30))
-                lp.leftMargin = ui.dp(i * 18)
+                val av = ui.accountAvatar(mAcc, 36)
+                val lp = android.widget.FrameLayout.LayoutParams(ui.dp(36), ui.dp(36))
+                lp.leftMargin = ui.dp(i * 22)
                 stack.addView(av, lp)
             }
             stack.layoutParams = LinearLayout.LayoutParams(
-                ui.dp(30 + maxOf(0, memberAccs.size - 1) * 18), ui.dp(30))
+                ui.dp(36 + maxOf(0, memberAccs.size - 1) * 22), ui.dp(36))
             r.addView(stack)
             val names = ui.column()
             names.addView(ui.label(group.name.ifEmpty { "Grup" }, 16f, ui.text, true))
@@ -3279,9 +3297,11 @@ class MainActivity : Activity() {
                 "${memberNames.size} anggota" +
                     if (memberNames.isNotEmpty()) ": " + memberNames.joinToString(", ") else "", 13f))
             r.addView(names, ui.lp(0, weight = 1f, start = 12))
-            r.addView(ui.chip(group.workflowMode.label, false) { show(Screen.Thread(group.id)) })
+            r.addView(ui.stateChip(group.workflowMode.label, false))
             inner.addView(r)
-            inner.addView(ui.spacer(8))
+            inner.addView(ui.spacer(10))
+            inner.addView(ui.divider())
+            inner.addView(ui.spacer(10))
             val running = engine.runningGroupId == group.id
             val lastMsg = group.messages.lastOrNull()
             if (lastMsg != null) {
@@ -3292,13 +3312,18 @@ class MainActivity : Activity() {
                         .format(java.util.Date(lastMsg.date)) else ""
                 inner.addView(ui.mutedLabel(
                     (if (lastMsg.isUser) "Kamu: " else "${lastMsg.senderName}: ") + shortPreview, 12f))
-                inner.addView(ui.mutedLabel(
-                    "${group.messages.size} pesan" +
-                        (if (timeText.isNotEmpty()) " · $timeText" else "") +
-                        if (running) " · ronde berjalan…" else "", 12f))
+                inner.addView(ui.row().apply {
+                    addView(ui.mutedLabel(
+                        "${group.messages.size} pesan" +
+                            (if (timeText.isNotEmpty()) " · $timeText" else ""), 12f),
+                        ui.lp(0, weight = 1f))
+                    if (running) addView(ui.stateChip("Ronde berjalan…", true))
+                })
             } else {
-                inner.addView(ui.mutedLabel(
-                    "${group.messages.size} pesan" + if (running) " · ronde berjalan…" else "", 12f))
+                inner.addView(ui.row().apply {
+                    addView(ui.mutedLabel("${group.messages.size} pesan", 12f), ui.lp(0, weight = 1f))
+                    if (running) addView(ui.stateChip("Ronde berjalan…", true))
+                })
             }
             col.addView(ui.compactCard(inner) { show(Screen.Thread(group.id)) })
             col.addView(ui.spacer(12))
@@ -3743,14 +3768,15 @@ class MainActivity : Activity() {
         col.addView(header(if (existing == null) "Grup baru" else "Pengaturan grup") {
             if (existing != null) show(Screen.Thread(group.id)) else show(Screen.Groups)
         })
-        col.addView(ui.spacer(14))
+        col.addView(ui.spacer(16))
         val nameInput = ui.input("Nama grup", group.name)
-        col.addView(nameInput)
-        col.addView(ui.spacer(18))
-        col.addView(ui.label("Mode kerja", 16f, ui.text, true))
-        col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel("Parallel: semua menjawab prompt yang sama. Review: satu draf, yang lain meninjau, lalu sintesis akhir. A2A relay: anggota bisa oper tugas ke anggota lain lewat @mention."))
-        col.addView(ui.spacer(8))
+        val modeInner = ui.column()
+        modeInner.addView(nameInput)
+        modeInner.addView(ui.spacer(12))
+        modeInner.addView(ui.divider())
+        modeInner.addView(ui.spacer(12))
+        modeInner.addView(ui.mutedLabel("Parallel: semua menjawab prompt yang sama. Review: satu draf, yang lain meninjau, lalu sintesis akhir. A2A relay: anggota bisa oper tugas ke anggota lain lewat @mention.", 13f))
+        modeInner.addView(ui.spacer(10))
         var mode = group.workflowMode
         val modeRow = ui.row()
         fun drawModes() {
@@ -3761,7 +3787,7 @@ class MainActivity : Activity() {
             }
         }
         drawModes()
-        col.addView(modeRow)
+        modeInner.addView(modeRow)
         col.addView(ui.spacer(10))
         var hops = group.maxRelayHops
         val hopRow = ui.row()
@@ -3774,12 +3800,14 @@ class MainActivity : Activity() {
             }
         }
         drawHops()
-        col.addView(hopRow)
+        modeInner.addView(hopRow)
+        col.addView(ui.sectionCard("\u2699", "#5856D6", "Mode kerja",
+            "Nama grup + cara anggota bekerja", modeInner))
+        col.addView(ui.spacer(16))
 
-        col.addView(ui.spacer(18))
-        col.addView(ui.label("Anggota", 16f, ui.text, true))
-        col.addView(ui.mutedLabel("Maks ${GroupEngine.MAX_CONCURRENT} anggota jalan bersamaan; tiap akun memakai kuotanya sendiri.", 12f))
-        col.addView(ui.spacer(8))
+        val membersInner = ui.column()
+        membersInner.addView(ui.mutedLabel("Maks ${GroupEngine.MAX_CONCURRENT} anggota jalan bersamaan; tiap akun memakai kuotanya sendiri.", 12f))
+        membersInner.addView(ui.spacer(8))
         val memberBoxes = mutableListOf<Triple<MuseAccount, android.widget.CheckBox, EditText>>()
         for (acc in store.accounts) {
             val member = group.members.firstOrNull { it.accountId == acc.id }
@@ -3790,28 +3818,34 @@ class MainActivity : Activity() {
                 role.visibility = if (role.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
             val memberRow = ui.row()
-            memberRow.addView(box, ui.lp(0, weight = 1f))
+            memberRow.addView(ui.accountAvatar(acc, 30))
+            memberRow.addView(box, ui.lp(0, weight = 1f, start = 6))
             memberRow.addView(roleToggle, ui.lp(ui.wrap))
-            col.addView(memberRow)
-            col.addView(role)
-            col.addView(ui.spacer(8))
+            membersInner.addView(memberRow)
+            membersInner.addView(role)
+            membersInner.addView(ui.spacer(8))
             memberBoxes.add(Triple(acc, box, role))
         }
 
-        col.addView(ui.spacer(10))
-        col.addView(ui.label("Konteks bersama", 16f, ui.text, true))
-        col.addView(ui.mutedLabel("Dikirim ke tiap anggota di giliran pertamanya. Maks 8000 karakter.", 12f))
-        col.addView(ui.spacer(8))
+        col.addView(ui.sectionCard("\uD83D\uDC65", "#007AFF", "Anggota",
+            "Akun yang ikut grup ini", membersInner))
+        col.addView(ui.spacer(16))
+
+        val ctxInner = ui.column()
+        ctxInner.addView(ui.mutedLabel("Dikirim ke tiap anggota di giliran pertamanya. Maks 8000 karakter.", 12f))
+        ctxInner.addView(ui.spacer(8))
         val contextInput = ui.input("Hal yang perlu diketahui grup ini…", group.sharedContext,
             multiline = true, minLines = 4)
-        col.addView(contextInput)
+        ctxInner.addView(contextInput)
+        col.addView(ui.sectionCard("\uD83D\uDCDD", "#FF9F0A", "Konteks bersama",
+            "Bekal awal untuk semua anggota", ctxInner))
+        col.addView(ui.spacer(16))
 
-        col.addView(ui.spacer(18))
-        col.addView(ui.label("Skill grup", 16f, ui.text, true))
-        col.addView(ui.mutedLabel("Teks instruksi yang dibagikan ke semua anggota grup.", 12f))
-        col.addView(ui.spacer(8))
+        val skillInner = ui.column()
+        skillInner.addView(ui.mutedLabel("Teks instruksi yang dibagikan ke semua anggota grup.", 12f))
+        skillInner.addView(ui.spacer(8))
         val skillsCol = ui.column()
-        col.addView(skillsCol)
+        skillInner.addView(skillsCol)
         fun drawSkills() {
             skillsCol.removeAllViews()
             for (skill in group.skills) {
@@ -3829,8 +3863,8 @@ class MainActivity : Activity() {
             if (group.skills.isEmpty()) skillsCol.addView(ui.mutedLabel("Belum ada skill."))
         }
         drawSkills()
-        col.addView(ui.spacer(6))
-        col.addView(ui.button("+ Tambah skill") {
+        skillInner.addView(ui.spacer(6))
+        skillInner.addView(ui.button("+ Tambah skill") {
             val skill = GroupSharedSkill()
             editSkill(skill) {
                 if (skill.name.isNotEmpty() || skill.content.isNotEmpty()) group.skills.add(skill)
@@ -3838,7 +3872,9 @@ class MainActivity : Activity() {
             }
         })
 
-        col.addView(ui.spacer(22))
+        col.addView(ui.sectionCard("\uD83E\uDDE0", "#64D2FF", "Skill grup",
+            "Instruksi bersama tiap ronde", skillInner))
+        col.addView(ui.spacer(16))
         col.addView(ui.button(if (existing == null) "Buat grup" else "Simpan", primary = true) {
             val members = memberBoxes.filter { it.second.isChecked }.map {
                 GroupChatMember(it.first.id, it.third.text.toString().trim().ifEmpty { null })
