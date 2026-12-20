@@ -132,8 +132,8 @@ class Ui(val activity: Activity) {
     fun cardView(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card, 20, line)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(card, 24, line)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             elevation = dp(1).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
@@ -143,8 +143,8 @@ class Ui(val activity: Activity) {
     fun compactCard(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card, 18, line)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(card, 22, line)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             elevation = dp(1).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
@@ -254,6 +254,7 @@ class Ui(val activity: Activity) {
     }
 
     fun avatar(name: String, colorHex: String, sizeDp: Int = 44): TextView = TextView(activity).apply {
+        // fresh: soft ring in the account colour around the letter avatar
         text = name.trim().take(1).uppercase().ifEmpty { "?" }
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
@@ -295,14 +296,30 @@ class Ui(val activity: Activity) {
         fun setPercent(p: Int, color: Int) {
             percent = p.coerceIn(0, 100); barColor = color; invalidate()
         }
+        private var shader: android.graphics.LinearGradient? = null
+        private var shaderKey = 0
         override fun onDraw(canvas: Canvas) {
             val r = height / 2f
+            paint.shader = null
             paint.color = line
             canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
             if (percent <= 0) return
-            paint.color = barColor
             val w = maxOf(height.toFloat(), width * percent / 100f)
+            val key = barColor * 31 + width
+            if (shader == null || shaderKey != key) {
+                val light = android.graphics.Color.rgb(
+                    minOf(255, android.graphics.Color.red(barColor) + 45),
+                    minOf(255, android.graphics.Color.green(barColor) + 45),
+                    minOf(255, android.graphics.Color.blue(barColor) + 45))
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, w, 0f, barColor, light, android.graphics.Shader.TileMode.CLAMP)
+                shaderKey = key
+            }
+            paint.shader = shader
             canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
+            paint.shader = null
+            paint.color = android.graphics.Color.WHITE
+            canvas.drawCircle(w - r, r, r * 0.42f, paint)
         }
     }
 

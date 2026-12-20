@@ -825,6 +825,7 @@ class WebViewManager(
         try {
             view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             view.settings.offscreenPreRaster = true
+            try { view.settings.safeBrowsingEnabled = false } catch (e: Exception) { }
         } catch (e: Exception) { }
         // Downloads: WebView has no built-in handling, so tapping a ZIP
         // attachment in a chat used to do nothing at all. The system

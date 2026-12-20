@@ -1158,9 +1158,12 @@ class MainActivity : Activity() {
         // Header: title + count, gear (Settings), + (add account).
         val titleRow = ui.row()
         val titleCol = ui.column()
-        titleCol.addView(ui.title("Muse", 26f))
-        titleCol.addView(ui.mutedLabel(
-            if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login", 13f))
+        titleCol.addView(ui.title("Muse", 28f))
+        val subChip = ui.label(
+            if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login", 12f, ui.muted, true)
+        subChip.background = ui.rounded(ui.card, 12, ui.line)
+        subChip.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
+        titleCol.addView(subChip, ui.lp(ui.wrap))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
         titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
         titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
@@ -1257,7 +1260,7 @@ class MainActivity : Activity() {
                         lr.addView(planPctView)
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
-                        planBarView = ui.QuotaBarView(7).also { it.setPercent(pct, ui.quotaColor(pct)) }
+                        planBarView = ui.QuotaBarView(9).also { it.setPercent(pct, ui.quotaColor(pct)) }
                         inner.addView(planBarView)
                     }
                     snap.extraRemainingPercent?.let { pct ->
@@ -1273,7 +1276,7 @@ class MainActivity : Activity() {
                         lr.addView(extraPctView)
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
-                        extraBarView = ui.QuotaBarView(5).also { it.setPercent(pct, ui.extraColor(pct)) }
+                        extraBarView = ui.QuotaBarView(7).also { it.setPercent(pct, ui.extraColor(pct)) }
                         inner.addView(extraBarView)
                     }
                     dashRefs[acc.id] = DashRefs(subtitleView, chevronView, planPctView, planBarView, extraPctView, extraBarView, extraLabelView)
@@ -2358,7 +2361,7 @@ class MainActivity : Activity() {
             pendingWgAccountId = acc.id
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
+                setType("*/*")
             }
             try { startActivityForResult(intent, REQ_WG_CONF) }
             catch (e: Exception) { toast("Pemilih file tidak tersedia.") }
