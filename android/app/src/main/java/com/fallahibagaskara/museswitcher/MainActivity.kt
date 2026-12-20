@@ -3587,9 +3587,13 @@ class MainActivity : Activity() {
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(ui.card); setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            setBackgroundColor(ui.card); setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
         }
-        bar.addView(ui.button("‹") { show(Screen.Groups) }, ui.lp(ui.wrap, end = 8))
+        // Same header sizing as the account screen (bal, 20 Dec):
+        // 46x38 icon buttons, glyphs centred, heights aligned.
+        bar.addView(ui.iconBtn("‹", sizeDp = 38) { show(Screen.Groups) }.apply {
+            background = ui.rounded(ui.card, 19, ui.line); textSize = 18f
+        }, ui.lp(ui.dp(46), ui.dp(38), end = 10))
         val titles = ui.column()
         titles.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true))
         val subRow = ui.row()
@@ -3599,7 +3603,9 @@ class MainActivity : Activity() {
             "${group.workflowMode.label} · ${group.members.count { store.account(it.accountId) != null }} members · max ${GroupEngine.MAX_CONCURRENT} at once", 11f))
         titles.addView(subRow)
         bar.addView(titles, ui.lp(0, weight = 1f))
-        bar.addView(ui.button("\u2699") { show(Screen.GroupSettings(groupId)) }, ui.lp(ui.wrap))
+        bar.addView(ui.iconBtn("\u2699", sizeDp = 38) { show(Screen.GroupSettings(groupId)) }.apply {
+            background = ui.rounded(ui.card, 19, ui.line); textSize = 17f
+        }, ui.lp(ui.dp(46), ui.dp(38)))
         col.addView(bar)
 
         val messages = ui.column()
