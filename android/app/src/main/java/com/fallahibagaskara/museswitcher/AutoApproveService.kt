@@ -48,7 +48,7 @@ class AutoApproveService : Service() {
     companion object {
         const val ACTION_START = "com.fallahibagaskara.museswitcher.AA_START"
         const val ACTION_STOP = "com.fallahibagaskara.museswitcher.AA_STOP"
-        const val MAX_ACCOUNTS = 4
+        const val MAX_ACCOUNTS = 3
         private const val CHANNEL_ID = "auto_approve"
         private const val NOTIF_ID = 4711
         private const val PREFS = "auto_approve_bg"
@@ -126,19 +126,20 @@ class AutoApproveService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
-        val accounts = watchedAccounts()
-        if (accounts.isEmpty()) {
-            // Nothing to watch: never linger as a foreground service.
+        // Foreground first: the system kills the app if startForeground
+        // does not land within ~5s of startForegroundService.
+        try {
+            startForegroundCompat(notification(emptyList()))
+        } catch (e: Exception) {
+            CrashLog.write(this, "service early startForeground", e)
             getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_ENABLED, false).apply()
             stopSelf()
             return START_NOT_STICKY
         }
-        try {
-            startForegroundCompat(notification(accounts.map { it.name }))
-        } catch (e: Exception) {
-            // Never take the app down because the system refused the
-            // foreground start: clear the flag and stop quietly.
+        val accounts = watchedAccounts()
+        if (accounts.isEmpty()) {
+            // Nothing to watch: never linger as a foreground service.
             getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_ENABLED, false).apply()
             stopSelf()
@@ -231,6 +232,18 @@ class AutoApproveService : Service() {
             )
         }
         view.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                v: WebView?, detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                // A dead renderer (OOM etc.) must not take the app
+                // down: drop the view, the tick rebuilds it.
+                CrashLog.write(this@AutoApproveService, "service renderer gone",
+                    RuntimeException("didCrash=" + (detail?.didCrash() ?: false)))
+                views.remove(account.id)
+                try { v?.destroy() } catch (e: Exception) { }
+                return true
+            }
+
             override fun onPageFinished(v: WebView?, url: String?) {
                 // Fallback injection + flag re-apply, same as foreground.
                 val full = store.account(account.id)?.autoApproveFull ?: false
@@ -241,10 +254,10 @@ class AutoApproveService : Service() {
         // Real geometry, never attached: the watcher's visibility and
         // size checks need a laid-out page, not a 0x0 view.
         view.measure(
-            android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
-            android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+            android.view.View.MeasureSpec.makeMeasureSpec(720, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(1280, android.view.View.MeasureSpec.EXACTLY)
         )
-        view.layout(0, 0, 1080, 1920)
+        view.layout(0, 0, 720, 1280)
         // Root, not the last-open chat: pending approvals from other
         // chats/agents only surface in the global Approvals panel,
         // which the hidden watcher opens itself. Loading a single
