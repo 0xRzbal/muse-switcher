@@ -2347,13 +2347,14 @@ class MainActivity : Activity() {
         bar.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
         // Side buttons follow the middle chip's size (38dp tall), not
         // the other way round - smaller sides, roomier header.
-        bar.addView(ui.button("\u2039") { show(Screen.Dashboard) },
-            ui.lp(ui.dp(46), ui.dp(38), end = 10))
+        val backBtn = ui.iconBtn("\u2039", sizeDp = 38) { show(Screen.Dashboard) }
+        backBtn.background = ui.rounded(ui.card, 19, ui.line); backBtn.textSize = 18f
+        bar.addView(backBtn, ui.lp(ui.dp(46), ui.dp(38), end = 10))
         val snap = store.quota[acc.id]
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) },
             ui.lp(0, ui.dp(38), weight = 1f, end = 10))
-        bar.addView(ui.button("↻") {
+        val refreshBtn = ui.iconBtn("↻", sizeDp = 38) {
             view.clearCache(false)
             view.reload()
             // Refresh the quota reading through the account's route too.
@@ -2363,7 +2364,9 @@ class MainActivity : Activity() {
                 }
             }
             toast("Refresh ${acc.name}")
-        }, ui.lp(ui.dp(46), ui.dp(38)))
+        }
+        refreshBtn.background = ui.rounded(ui.card, 19, ui.line); refreshBtn.textSize = 17f
+        bar.addView(refreshBtn, ui.lp(ui.dp(46), ui.dp(38)))
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
