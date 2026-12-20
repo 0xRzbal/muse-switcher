@@ -2185,7 +2185,7 @@ class MainActivity : Activity() {
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) }, ui.lp(0, weight = 1f, end = 8))
         bar.addView(ui.button("⌂") { view.loadUrl(WebViewManager.MUSE_URL) }, ui.lp(ui.wrap, end = 8))
-        bar.addView(ui.button("⟳") {
+        bar.addView(ui.button("↻") {
             view.clearCache(false)
             view.reload()
             // Refresh the quota reading through the account's route too.
