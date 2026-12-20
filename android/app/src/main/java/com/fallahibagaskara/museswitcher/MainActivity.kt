@@ -3514,10 +3514,12 @@ class MainActivity : Activity() {
         titleRow.addView(ui.iconBtn("\u2699", sizeDp = 38) { show(Screen.Settings) }.apply {
             background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
         }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
-        titleRow.addView(ui.button("+", primary = true) {
+        titleRow.addView(ui.iconBtn("+", sizeDp = 38) {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
-        }, ui.lp(ui.dp(46)))
+        }.apply {
+            background = ui.rounded(ui.accent, 19); setTextColor(android.graphics.Color.WHITE); textSize = 18f
+        }, ui.lp(ui.dp(46), ui.dp(38)))
         col.addView(titleRow)
         col.addView(ui.spacer(14))
         if (store.groups.isEmpty()) {
