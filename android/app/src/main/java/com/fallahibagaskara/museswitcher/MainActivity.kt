@@ -1376,6 +1376,26 @@ class MainActivity : Activity() {
     }
 
     /** rzbal fork: Settings holds Updates, Backup and Auto-approve. */
+
+    private val wgStarting = java.util.Collections.synchronizedSet(HashSet<String>())
+    /** If an account has a WG config but its tunnel is down (fresh
+     *  install/update, process restart), start it in the background
+     *  and refresh the current screen once it is up. */
+    private fun ensureWgRunning(acc: MuseAccount) {
+        if (acc.wgConfName == null) return
+        val port = wgPortOf(acc)
+        if (WireGuardManager.isPortOpen(port)) return
+        if (!wgStarting.add(acc.id)) return
+        Thread {
+            val ok = WireGuardManager.start(this, acc.id, port)
+            wgStarting.remove(acc.id)
+            if (ok) runOnUiThread {
+                if (screen == Screen.Settings) show(Screen.Settings)
+                else if (screen == Screen.Manage) show(Screen.Manage)
+            }
+        }.start()
+    }
+
     private fun settingsScreen(): View {
         val col = ui.column()
         col.addView(header("Settings") { show(Screen.Dashboard) })
@@ -1422,6 +1442,7 @@ class MainActivity : Activity() {
             val r = ui.row()
             r.addView(ui.accountAvatar(acc, 30))
             r.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f, start = 10))
+            ensureWgRunning(acc)
             val cur = acc.wgConfName
             val running = cur != null && WireGuardManager.isPortOpen(wgPortOf(acc))
             r.addView(ui.stateChip(
@@ -1436,23 +1457,6 @@ class MainActivity : Activity() {
         }
         col.addView(ui.sectionCard("\uD83C\uDF10", "#C0F7FE", "WireGuard — VPN per akun",
             "Impor .conf sekali, pasang ke akun mana pun", wgInner, collapsible = true))
-        col.addView(ui.spacer(16))
-
-        // ---- Backup ----
-        val bkInner = ui.column()
-        val bkRow = ui.row()
-        val bkCol = ui.column()
-        bkCol.addView(ui.label("Export / Import backup", 15f, ui.text, true))
-        bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
-        bkRow.addView(bkCol, ui.lp(0, weight = 1f))
-        bkRow.addView(ui.label("›", 22f, ui.muted))
-        bkInner.addView(bkRow)
-        bkInner.addView(ui.spacer(8))
-        bkInner.addView(ui.mutedLabel(
-            "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
-                "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
-        col.addView(ui.sectionCard("⇪", "#FFDC8B", "Backup",
-            "Pindah akun antar-device tanpa login ulang", bkInner, collapsible = true, startExpanded = false) { backupMenu() })
         col.addView(ui.spacer(16))
 
         // ---- Auto-approve ----
@@ -1530,6 +1534,23 @@ class MainActivity : Activity() {
         col.addView(ui.sectionCard("\uD83D\uDEE1", "#FE90E8", "Auto-approve",
             "Klik otomatis kartu Allow / Approve", aaInner, collapsible = true, startExpanded = false))
         col.addView(ui.spacer(16))
+        // ---- Backup ----
+        val bkInner = ui.column()
+        val bkRow = ui.row()
+        val bkCol = ui.column()
+        bkCol.addView(ui.label("Export / Import backup", 15f, ui.text, true))
+        bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
+        bkRow.addView(bkCol, ui.lp(0, weight = 1f))
+        bkRow.addView(ui.label("›", 22f, ui.muted))
+        bkInner.addView(bkRow)
+        bkInner.addView(ui.spacer(8))
+        bkInner.addView(ui.mutedLabel(
+            "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
+                "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
+        col.addView(ui.sectionCard("⇪", "#FFDC8B", "Backup",
+            "Pindah akun antar-device tanpa login ulang", bkInner, collapsible = true, startExpanded = false) { backupMenu() })
+        col.addView(ui.spacer(16))
+
         col.addView(ui.mutedLabel(
             "Multi-Muse ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
@@ -2443,6 +2464,7 @@ class MainActivity : Activity() {
             r.addView(ui.accountAvatar(acc, 44))
             val nameCol = ui.column()
             nameCol.addView(ui.label(acc.name, 16f, ui.text, true))
+            ensureWgRunning(acc)
             val wgOn = acc.wgConfName != null
             val wgRunning = wgOn && WireGuardManager.isPortOpen(wgPortOf(acc))
             val routeText = when {
