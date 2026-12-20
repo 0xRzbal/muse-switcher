@@ -562,6 +562,7 @@ class MainActivity : Activity() {
         threadChips = null; threadActions = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val outgoing: View? = if (uiLayer.childCount > 0) uiLayer.getChildAt(0) else null
+        val prevScrollY = (outgoing as? android.widget.ScrollView)?.scrollY ?: 0
         uiLayer.removeAllViews()
         // rzbal fork: persistent two-tab shell. The bottom nav lives
         // OUTSIDE the swapping content, so a tab switch animates only
@@ -657,6 +658,12 @@ class MainActivity : Activity() {
             }
             uiLayer.addView(view, FrameLayout.LayoutParams(ui.match, ui.match))
             shown = view
+            // Same-screen refresh (e.g. toggling auto-approve inside
+            // Settings): keep the scroll position instead of jumping
+            // back to the top.
+            if (prevScreen == s && prevScrollY > 0 && view is android.widget.ScrollView) {
+                view.post { view.scrollTo(0, prevScrollY) }
+            }
         }
         // rzbal fork: gentle screen transitions (forward slides in,
         // back slides back, tab switches crossfade).

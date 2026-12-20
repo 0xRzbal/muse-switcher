@@ -331,9 +331,15 @@ class Ui(val activity: Activity) {
 
     /** Section card: icon tile + title + subtitle; collapsible keeps long screens short.
      *  Collapsible sections keep long screens short (bal, 20 Dec). */
+    /** Open/closed state of collapsible sections, kept across screen
+     *  rebuilds so toggling something inside a section never snaps it
+     *  shut or jumps the scroll position. */
+    private val sectionStates = HashMap<String, Boolean>()
+
     fun sectionCard(glyph: String, colorHex: String, title: String, subtitle: String,
                     content: View, collapsible: Boolean = false, startExpanded: Boolean = true,
                     onClick: (() -> Unit)? = null): LinearLayout {
+        val expanded0 = if (collapsible) sectionStates.getOrPut(title) { startExpanded } else true
         val inner = column()
         val head = row()
         head.addView(colorTile(glyph, colorHex, 38, 18f, 11))
@@ -341,13 +347,13 @@ class Ui(val activity: Activity) {
         tc.addView(label(title, 16f, text, true))
         tc.addView(mutedLabel(subtitle, 12f))
         head.addView(tc, lp(0, weight = 1f, start = 12))
-        val chev = label(if (startExpanded) "\u25BE" else "\u25B8", 16f, text, true)
+        val chev = label(if (expanded0) "\u25BE" else "\u25B8", 16f, text, true)
         if (collapsible) head.addView(chev)
         inner.addView(head)
         val body = column()
         body.addView(spacer(12))
         body.addView(content)
-        if (collapsible && !startExpanded) body.visibility = View.GONE
+        if (collapsible && !expanded0) body.visibility = View.GONE
         inner.addView(body)
         if (collapsible) {
             head.isClickable = true
@@ -355,6 +361,7 @@ class Ui(val activity: Activity) {
                 val open = body.visibility != View.VISIBLE
                 body.visibility = if (open) View.VISIBLE else View.GONE
                 chev.text = if (open) "\u25BE" else "\u25B8"
+                sectionStates[title] = open
             }
         }
         return cardView(inner, onClick)
