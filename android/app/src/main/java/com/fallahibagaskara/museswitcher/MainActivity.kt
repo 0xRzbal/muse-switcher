@@ -2297,8 +2297,18 @@ class MainActivity : Activity() {
             ui.restyleButton(btn, "Nyalakan background mode", true)
             return
         }
-        if (store.accounts.none { it.autoApprove }) {
+        val aaOn = store.accounts.filter { it.autoApprove }
+        if (aaOn.isEmpty()) {
             toast("Turn on auto-approve for at least one account first (Manage accounts).")
+            return
+        }
+        if (aaOn.none { it.proxy?.isActive != true }) {
+            // The service skips proxy/VPN-routed accounts (their hidden
+            // pages would fetch direct with the account's cookies,
+            // bypassing the route). Starting anyway would watch
+            // nothing while the chip says ON — say so instead.
+            toast("Background mode can't watch proxy/VPN accounts yet. " +
+                "Turn on auto-approve for a Direct account first.")
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&

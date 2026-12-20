@@ -109,7 +109,10 @@ class AutoApproveService : Service() {
     private fun ensureStore(): Boolean {
         if (::store.isInitialized) return true
         return try {
-            store = AppStore(this)
+            // Light parse: the service needs accounts only. The full
+            // parse (groups history etc.) on the main thread is what
+            // blew the foreground deadline on the user's phone.
+            store = AppStore(this, accountsOnly = true)
             true
         } catch (e: Exception) {
             CrashLog.write(this, "service store init", e)
@@ -158,6 +161,7 @@ class AutoApproveService : Service() {
             // Nothing to watch: never linger as a foreground service.
             getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_ENABLED, false).apply()
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (ignored: Exception) { }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -169,7 +173,7 @@ class AutoApproveService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiped from recents: the whole point is to keep watching.
-        if (isEnabled(this) && watchedAccounts().isNotEmpty()) {
+        if (isEnabled(this) && ensureStore() && watchedAccounts().isNotEmpty()) {
             try { start(this) } catch (e: Exception) { /* system refused; stay stopped */ }
         }
         super.onTaskRemoved(rootIntent)
@@ -241,11 +245,15 @@ class AutoApproveService : Service() {
             profile.cookieManager.setAcceptCookie(true)
             profile.cookieManager.setAcceptThirdPartyCookies(view, true)
         } catch (e: Exception) { }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(
-                view, Scripts(this).autoApprove(true, account.autoApproveFull),
-                setOf("https://muse.ai", "https://*.muse.ai")
-            )
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    view, Scripts(this).autoApprove(true, account.autoApproveFull),
+                    setOf("https://muse.ai", "https://*.muse.ai")
+                )
+            }
+        } catch (e: Exception) {
+            CrashLog.write(this, "service doc-start script", e)
         }
         view.webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(
@@ -262,9 +270,13 @@ class AutoApproveService : Service() {
 
             override fun onPageFinished(v: WebView?, url: String?) {
                 // Fallback injection + flag re-apply, same as foreground.
-                val full = store.account(account.id)?.autoApproveFull ?: false
-                v?.evaluateJavascript(
-                    Scripts(this@AutoApproveService).autoApprove(true, full), null)
+                try {
+                    val full = store.account(account.id)?.autoApproveFull ?: false
+                    v?.evaluateJavascript(
+                        Scripts(this@AutoApproveService).autoApprove(true, full), null)
+                } catch (e: Exception) {
+                    CrashLog.write(this@AutoApproveService, "service onPageFinished", e)
+                }
             }
         }
         // Real geometry, never attached: the watcher's visibility and
@@ -296,7 +308,7 @@ class AutoApproveService : Service() {
             private fun tick() {
                 if (!running) { ticking = false; return }
                 // Accounts/settings may have changed while backgrounded.
-                store = AppStore(this@AutoApproveService)
+                store.reloadAccounts()
                 tickCount++
                 if (tickCount % 12 == 0) rotation++ // rotate batch / 60s
                 val accounts = watchedAccounts()
@@ -368,7 +380,7 @@ class AutoApproveService : Service() {
         return builder
             .setContentTitle("Muse Switcher — auto-approve active")
             .setContentText(text)
-            .setSmallIcon(applicationInfo.icon)
+            .setSmallIcon(R.drawable.ic_aa_notification)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(

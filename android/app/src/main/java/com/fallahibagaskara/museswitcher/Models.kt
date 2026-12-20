@@ -693,7 +693,7 @@ data class AutoApproveLogEntry(
 
 // ---- Store ----
 
-class AppStore(context: Context) {
+class AppStore(context: Context, accountsOnly: Boolean = false) {
     private val dir: File = context.filesDir
     val accounts = mutableListOf<MuseAccount>()
     val groups = mutableListOf<GroupChatGroup>()
@@ -707,6 +707,7 @@ class AppStore(context: Context) {
                 MuseAccount.fromJson(o)?.let { accounts.add(it) }
             }
         }
+        if (!accountsOnly) {
         readJson("groups.json")?.optJSONArray("groups")?.let { a ->
             for (i in 0 until a.length()) a.optJSONObject(i)?.let { groups.add(GroupChatGroup.fromJson(it)) }
         }
@@ -729,6 +730,21 @@ class AppStore(context: Context) {
                 autoApproveLog.add(AutoApproveLogEntry.fromJson(it))
             }
         }
+        }
+    }
+
+    /** Re-read only accounts.json (cheap: a handful of accounts).
+     *  The background service calls this on its tick instead of
+     *  re-parsing groups/quota/log every 5 seconds on the main
+     *  thread — that full parse is what blew the 5s foreground
+     *  deadline and kept the UI heavy. */
+    fun reloadAccounts() {
+        accounts.clear()
+        readJson("accounts.json")?.optJSONArray("accounts")?.let { a ->
+            for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
+                MuseAccount.fromJson(o)?.let { accounts.add(it) }
+            }
+        }
     }
 
     fun account(id: String?): MuseAccount? = accounts.firstOrNull { it.id == id }
@@ -749,6 +765,15 @@ class AppStore(context: Context) {
     /** Appends drained page-side clicks to the audit log. */
     fun appendAutoApproveLog(entries: List<AutoApproveLogEntry>) {
         if (entries.isEmpty()) return
+        // Two AppStore instances exist (activity + service); re-read
+        // the log file first so one instance never clobbers entries
+        // the other just wrote.
+        autoApproveLog.clear()
+        readJson("auto-approve-log.json")?.optJSONArray("entries")?.let { a ->
+            for (i in 0 until a.length()) a.optJSONObject(i)?.let {
+                autoApproveLog.add(AutoApproveLogEntry.fromJson(it))
+            }
+        }
         autoApproveLog.addAll(entries)
         while (autoApproveLog.size > 100) autoApproveLog.removeAt(0)
         writeJson("auto-approve-log.json", JSONObject().also { o ->
