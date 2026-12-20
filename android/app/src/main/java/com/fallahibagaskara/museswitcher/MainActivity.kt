@@ -665,7 +665,7 @@ class MainActivity : Activity() {
             else -> ui.dp(28).toFloat()
         }
         val tabSwitch = topLevel && prevTop
-        if (!tabSwitch) {
+        if (!tabSwitch && prevScreen != s) {
             shown.alpha = 0f
             shown.translationX = dx
             shown.translationY = ui.dp(6).toFloat()
@@ -680,7 +680,7 @@ class MainActivity : Activity() {
         syncWebLayer()
         // WG tunnels that died with the previous process restart here,
         // after the screen is up — never during view construction.
-        if (s == Screen.Manage || s == Screen.Settings) {
+        if ((s == Screen.Manage || s == Screen.Settings) && prevScreen != s) {
             uiLayer.postDelayed({
                 for (acc in store.accounts) ensureWgRunning(acc)
             }, 350)
@@ -1393,11 +1393,17 @@ class MainActivity : Activity() {
     /** If an account has a WG config but its tunnel is down (fresh
      *  install/update, process restart), start it in the background
      *  and refresh the current screen once it is up. */
+    private val wgLastAttempt = HashMap<String, Long>()
     private fun ensureWgRunning(acc: MuseAccount) {
         if (acc.wgConfName == null) return
         val port = wgPortOf(acc)
         if (WireGuardManager.isPortOpen(port)) return
+        // One attempt per account per 30s: a tunnel that binds then
+        // dies must not turn into a restart/rebuild loop.
+        val now = System.currentTimeMillis()
+        if (now - (wgLastAttempt[acc.id] ?: 0L) < 30000) return
         if (!wgStarting.add(acc.id)) return
+        wgLastAttempt[acc.id] = now
         Thread {
             val ok = WireGuardManager.start(this, acc.id, port)
             wgStarting.remove(acc.id)
