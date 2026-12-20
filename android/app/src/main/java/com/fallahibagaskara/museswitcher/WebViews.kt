@@ -501,6 +501,35 @@ class WebViewManager(
      * route right now, re-apply immediately so background quota reads
      * do not keep using the old proxy.
      */
+    /** Standby geo script for an account: measured WG exit geo wins,
+     *  then relay label, else native (Direct). */
+    fun standbyScriptFor(acc: MuseAccount?): String {
+        if (acc != null && acc.wgConfName != null && acc.proxy?.isActive == true && acc.wgTz != null) {
+            val langs = when (acc.wgCountry) {
+                "NL" -> "[\"en-US\",\"en\",\"nl-NL\",\"nl\"]"
+                "FR" -> "[\"en-US\",\"en\",\"fr-FR\",\"fr\"]"
+                else -> "[\"en-US\",\"en\"]"
+            }
+            return scripts.standbyProfile(acc.wgTz, acc.wgLat, acc.wgLng, langs)
+        }
+        val exit = acc?.proxy
+            ?.takeIf { it.isActive && RelayDefaults.isRelayHost(it.host) }
+            ?.username
+        return scripts.standby(exit)
+    }
+
+    /** Re-register the standby handler with fresh geo and reload the live view. */
+    fun applyStandby(accountId: String) {
+        val view = webViews[accountId] ?: return
+        if (accountId in standbyOff) return
+        standbyHandlers.remove(accountId)?.remove()
+        standbyHandlers[accountId] = WebViewCompat.addDocumentStartJavaScript(
+            view, standbyScriptFor(store.account(accountId)),
+            setOf("https://muse.ai", "https://*.muse.ai")
+        )
+        view.reload()
+    }
+
     fun onProxySaved(account: MuseAccount) {
         loadedProxyKey.remove(account.id)
         proxyAuthAttempts.remove(account.id)
@@ -806,13 +835,8 @@ class WebViewManager(
             // signals matching their real IP (dots hider still runs).
             // The handler is kept so error recovery stage 2 can remove it.
             if (!isPopup) {
-                val acc0 = store.account(accountId)
-                val exit = acc0?.proxy
-                    ?.takeIf { it.isActive && RelayDefaults.isRelayHost(it.host) }
-                    ?.username
-                    ?: if (acc0?.wgConfName != null && acc0.proxy?.isActive == true) "us" else null
                 standbyHandlers[accountId] = WebViewCompat.addDocumentStartJavaScript(
-                    view, scripts.standby(exit),
+                    view, standbyScriptFor(store.account(accountId)),
                     setOf("https://muse.ai", "https://*.muse.ai")
                 )
             }
@@ -1845,11 +1869,7 @@ class WebViewManager(
                     scripts.autoApprove(aa?.autoApprove ?: false,
                         aa?.autoApproveFull ?: false), null)
                 if (accountId !in standbyOff) {
-                    val exit = aa?.proxy
-                        ?.takeIf { it.isActive && RelayDefaults.isRelayHost(it.host) }
-                        ?.username
-                        ?: if (aa?.wgConfName != null && aa.proxy?.isActive == true) "us" else null
-                    view.evaluateJavascript(scripts.standby(exit), null)
+                    view.evaluateJavascript(standbyScriptFor(aa), null)
                 }
             }
             checkErrorPage(accountId, view)

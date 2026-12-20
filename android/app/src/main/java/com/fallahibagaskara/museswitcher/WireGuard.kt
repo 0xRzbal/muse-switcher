@@ -91,6 +91,47 @@ object WireGuardManager {
         return f
     }
 
+    /** Set by MainActivity: receives measured exit geo after a tunnel starts. */
+    @Volatile var onExitGeo: ((String, String, Double, Double, String) -> Unit)? = null
+
+    /**
+     * Measure the tunnel's exit geo through its own SOCKS5 port
+     * (ip-api.com over plain HTTP inside the tunnel). Failure stores
+     * nothing: browser signals stay native rather than guessed.
+     */
+    fun probeExitGeo(accountId: String, port: Int) {
+        Thread {
+            try {
+                Socket().use { s ->
+                    s.soTimeout = 8000
+                    s.connect(InetSocketAddress("127.0.0.1", port), 4000)
+                    val out = s.getOutputStream(); val inp = s.getInputStream()
+                    out.write(byteArrayOf(0x05, 0x01, 0x00)); out.flush()
+                    val greet = ByteArray(2); if (inp.read(greet) != 2 || greet[1] != 0x00.toByte()) return@Thread
+                    val host = "ip-api.com".toByteArray()
+                    out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, host.size.toByte()) + host +
+                        byteArrayOf(0x00, 0x50)); out.flush()
+                    val head = ByteArray(4); if (inp.read(head) != 4 || head[1] != 0x00.toByte()) return@Thread
+                    when (head[3].toInt()) {
+                        0x01 -> inp.skip(4)
+                        0x03 -> inp.skip(inp.read().toLong())
+                        0x04 -> inp.skip(16)
+                    }
+                    inp.skip(2)
+                    out.write(("GET /json/?fields=status,countryCode,timezone,lat,lon HTTP/1.1\r\n" +
+                        "Host: ip-api.com\r\nConnection: close\r\n\r\n").toByteArray()); out.flush()
+                    val body = inp.readBytes().toString(Charsets.UTF_8)
+                    val json = body.substring(body.indexOf('{'))
+                    val o = org.json.JSONObject(json)
+                    if (o.optString("status") == "success") {
+                        onExitGeo?.invoke(accountId, o.getString("timezone"),
+                            o.getDouble("lat"), o.getDouble("lon"), o.getString("countryCode"))
+                    }
+                }
+            } catch (e: Exception) { /* stay native, retry next start */ }
+        }.start()
+    }
+
     /** Start the tunnel for an account on its unique [port]; true when SOCKS5 answers. */
     fun start(context: Context, accountId: String, port: Int): Boolean {
         if (isRunning(accountId) && isPortOpen(port)) return true
@@ -111,7 +152,7 @@ object WireGuardManager {
             processes[accountId] = proc
             val deadline = System.currentTimeMillis() + 15000
             while (System.currentTimeMillis() < deadline) {
-                if (isPortOpen(port)) return true
+                if (isPortOpen(port)) { probeExitGeo(accountId, port); return true }
                 if (!isRunning(accountId)) return false
                 Thread.sleep(250)
             }

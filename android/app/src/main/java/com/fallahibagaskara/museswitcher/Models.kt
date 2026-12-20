@@ -118,7 +118,12 @@ data class MuseAccount(
     /** rzbal fork: WireGuard .conf imported for this account (name only; file lives in filesDir/wg). */
     var wgConfName: String? = null,
     /** rzbal fork: unique local SOCKS5 port of this account's WireGuard tunnel (0 = unallocated). */
-    var wgPort: Int = 0
+    var wgPort: Int = 0,
+    /** rzbal fork: measured exit geo of the WireGuard tunnel (probed through it, never guessed). */
+    var wgTz: String? = null,
+    var wgLat: Double = 0.0,
+    var wgLng: Double = 0.0,
+    var wgCountry: String? = null
 ) {
     /** Badge wording for the account card. */
     val autoApproveModeLabel: String
@@ -138,6 +143,9 @@ data class MuseAccount(
         avatarUrl?.let { o.put("avatarUrl", it) }
         wgConfName?.let { o.put("wgConfName", it) }
         if (wgPort > 0) o.put("wgPort", wgPort)
+        wgTz?.let { o.put("wgTz", it) }
+        if (wgLat != 0.0 || wgLng != 0.0) { o.put("wgLat", wgLat); o.put("wgLng", wgLng) }
+        wgCountry?.let { o.put("wgCountry", it) }
         return o
     }
 
@@ -164,7 +172,11 @@ data class MuseAccount(
                 autoApproveFull = o.optBoolean("autoApproveFull", false),
                 avatarUrl = o.optString("avatarUrl").ifEmpty { null },
                 wgConfName = o.optString("wgConfName").ifEmpty { null },
-                wgPort = o.optInt("wgPort", 0)
+                wgPort = o.optInt("wgPort", 0),
+                wgTz = o.optString("wgTz").ifEmpty { null },
+                wgLat = o.optDouble("wgLat", 0.0),
+                wgLng = o.optDouble("wgLng", 0.0),
+                wgCountry = o.optString("wgCountry").ifEmpty { null }
             )
         }
     }

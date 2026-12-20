@@ -93,28 +93,20 @@ class Scripts(private val context: Context) {
      * browser signals stay native and match their real IP; only the
      * "..." hider runs.
      */
-    fun standby(exit: String?): String = standbyTemplate
-        .replace("__RZ_GEO__", if (exit == null) "false" else "true")
-        .replace("__RZ_TZ__", when (exit) {
-            "us" -> "America/New_York"
-            "nl" -> "Europe/Amsterdam"
-            else -> "Europe/Paris"
-        })
-        .replace("__RZ_LAT__", when (exit) {
-            "us" -> "40.7128"
-            "nl" -> "52.3676"
-            else -> "48.8566"
-        })
-        .replace("__RZ_LNG__", when (exit) {
-            "us" -> "-74.0060"
-            "nl" -> "4.9041"
-            else -> "2.3522"
-        })
-        .replace("__RZ_LANGS__", when (exit) {
-            "us" -> "[\"en-US\",\"en\"]"
-            "nl" -> "[\"en-US\",\"en\",\"nl-NL\",\"nl\"]"
-            else -> "[\"en-US\",\"en\",\"fr-FR\",\"fr\"]"
-        })
+    fun standbyProfile(tz: String?, lat: Double, lng: Double, langsJson: String): String =
+        standbyTemplate
+            .replace("__RZ_GEO__", if (tz == null) "false" else "true")
+            .replace("__RZ_TZ__", tz ?: "Europe/Paris")
+            .replace("__RZ_LAT__", lat.toString())
+            .replace("__RZ_LNG__", lng.toString())
+            .replace("__RZ_LANGS__", langsJson)
+
+    fun standby(exit: String?): String = when (exit) {
+        null -> standbyProfile(null, 0.0, 0.0, "[\"en-US\",\"en\"]")
+        "us" -> standbyProfile("America/New_York", 40.7128, -74.0060, "[\"en-US\",\"en\"]")
+        "nl" -> standbyProfile("Europe/Amsterdam", 52.3676, 4.9041, "[\"en-US\",\"en\",\"nl-NL\",\"nl\"]")
+        else -> standbyProfile("Europe/Paris", 48.8566, 2.3522, "[\"en-US\",\"en\",\"fr-FR\",\"fr\"]")
+    }
 
     fun groupSend(jobId: String, promptText: String): String = sendTemplate
         .replace("__MUSE_ADAPTER_JSON__", adapterJson)
