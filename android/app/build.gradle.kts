@@ -38,7 +38,7 @@ android {
         applicationId = "xyz.rzbal.museswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104
+        versionCode = 105
         versionName = "2.1"
         // rzbal fork: built-in relay proxy password (CI secret; empty in
         // public builds, where the relay presets simply stay unfilled).

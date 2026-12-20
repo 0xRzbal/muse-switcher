@@ -39,20 +39,6 @@ object WireGuardManager {
         return p
     }
 
-    /**
-     * Lowest free tunnel port >= 18100 not in [usedPorts]. Ports must
-     * be unique per account: a shared port would route one account
-     * through another account's tunnel. With [probeOpen], ports that
-     * already answer on localhost are skipped too (import time).
-     */
-    fun allocatePort(usedPorts: Set<Int>, probeOpen: Boolean): Int {
-        var p = 18100
-        while (p < 20100) {
-            if (p !in usedPorts && (!probeOpen || !isPortOpen(p))) return p
-            p++
-        }
-        return p
-    }
 
     fun isPortOpen(port: Int): Boolean = try {
         Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 400); true }
