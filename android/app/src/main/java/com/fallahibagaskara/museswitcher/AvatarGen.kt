@@ -85,6 +85,24 @@ object AvatarGen {
         return s
     }
 
+    /** Number of generated avatar images bundled in assets/avatars. */
+    const val ASSET_COUNT = 48
+
+    private val assetCache = HashMap<Int, Bitmap>()
+
+    /** Bundled generated avatar image by index (0 until ASSET_COUNT). */
+    fun assetBitmap(context: android.content.Context, index: Int): Bitmap? {
+        assetCache[index]?.let { return it }
+        return try {
+            val name = "avatars/av%02d.webp".format(index)
+            val bmp = context.assets.open(name).use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            } ?: return null
+            assetCache[index] = bmp
+            bmp
+        } catch (e: Exception) { null }
+    }
+
     private val cache = HashMap<Long, Bitmap>()
 
     fun bitmap(seed: Int, sizePx: Int): Bitmap {

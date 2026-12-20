@@ -1413,14 +1413,28 @@ class MainActivity : Activity() {
      *  whenever account lists render, so new/imported accounts get
      *  one automatically. */
     private fun ensureAvatars() {
-        val used = store.accounts.filter { it.avatarSeed >= 0 }
-            .map { AvatarGen.comboKey(it.avatarSeed) }.toMutableSet()
+        // avatarSeed: 0..47 = bundled generated avatar image index;
+        // >=1000 = procedural fallback once images run out.
+        fun valid(seed: Int) = seed in 0 until AvatarGen.ASSET_COUNT || seed >= 1000
+        val usedAssets = store.accounts.map { it.avatarSeed }
+            .filter { it in 0 until AvatarGen.ASSET_COUNT }.toMutableSet()
+        val usedCombos = store.accounts.map { it.avatarSeed }
+            .filter { it >= 1000 }.map { AvatarGen.comboKey(it) }.toMutableSet()
         var changed = false
         for (acc in store.accounts) {
-            if (acc.avatarSeed >= 0) continue
-            val base = (acc.id.hashCode() and 0x7fffffff) % 100000
-            acc.avatarSeed = AvatarGen.assignSeed(used, base)
-            used.add(AvatarGen.comboKey(acc.avatarSeed))
+            if (valid(acc.avatarSeed)) continue
+            val start = (acc.id.hashCode() and 0x7fffffff) % AvatarGen.ASSET_COUNT
+            var idx = -1
+            for (k in 0 until AvatarGen.ASSET_COUNT) {
+                val cand = (start + k) % AvatarGen.ASSET_COUNT
+                if (cand !in usedAssets) { idx = cand; break }
+            }
+            acc.avatarSeed = if (idx >= 0) {
+                usedAssets.add(idx); idx
+            } else {
+                val s = AvatarGen.assignSeed(usedCombos, 1000 + usedCombos.size)
+                usedCombos.add(AvatarGen.comboKey(s)); s
+            }
             changed = true
         }
         if (changed) store.saveAccounts()

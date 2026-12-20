@@ -258,7 +258,10 @@ class Ui(val activity: Activity) {
                     setColor(Color.TRANSPARENT)
                     setStroke(dp(1), Color.argb(26, 255, 255, 255))
                 }
-                setImageBitmap(AvatarGen.bitmap(acc.avatarSeed, size * 2))
+                val bmp = if (acc.avatarSeed < AvatarGen.ASSET_COUNT)
+                    AvatarGen.assetBitmap(activity, acc.avatarSeed)
+                else AvatarGen.bitmap(acc.avatarSeed, size * 2)
+                if (bmp != null) setImageBitmap(bmp)
             }
             frame.addView(img, android.widget.FrameLayout.LayoutParams(size, size))
         } else if (!url.isNullOrEmpty()) {
