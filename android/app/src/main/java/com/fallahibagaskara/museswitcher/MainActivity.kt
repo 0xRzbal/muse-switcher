@@ -993,16 +993,21 @@ class MainActivity : Activity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
+    private fun styleDialog(d: AlertDialog): AlertDialog {
+        d.window?.setBackgroundDrawable(ui.rounded(ui.card, 24, ui.line))
+        return d
+    }
+
     private fun alert(title: String, message: String) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setPositiveButton("OK", null).show()
+        styleDialog(AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton("OK", null).create()).show()
     }
 
     private fun confirm(title: String, message: String, action: String, onYes: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+        styleDialog(AlertDialog.Builder(this).setTitle(title).setMessage(message)
             .setNegativeButton("Cancel", null)
             .setPositiveButton(action) { _, _ -> onYes() }
-            .show()
+            .create()).show()
     }
 
     private fun header(title: String, back: (() -> Unit)? = null): View {
@@ -2184,7 +2189,6 @@ class MainActivity : Activity() {
         val snap = store.quota[acc.id]
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) }, ui.lp(0, weight = 1f, end = 8))
-        bar.addView(ui.button("⌂") { view.loadUrl(WebViewManager.MUSE_URL) }, ui.lp(ui.wrap, end = 8))
         bar.addView(ui.button("↻") {
             view.clearCache(false)
             view.reload()
@@ -3292,10 +3296,10 @@ class MainActivity : Activity() {
         col.addView(chipScroll)
 
         val composer = ui.input("Pesan…  @all atau @nama", multiline = true, minLines = 1)
-        composer.background = ui.rounded(ui.card, 23, ui.line)
+        composer.background = ui.rounded(ui.card, 24, ui.line)
         composer.maxLines = 4
-        composer.setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
-        composer.minHeight = ui.dp(40)
+        composer.setPadding(ui.dp(16), ui.dp(11), ui.dp(16), ui.dp(11))
+        composer.minHeight = ui.dp(46)
         threadComposer = composer
         val inputRow = ui.row()
         inputRow.gravity = Gravity.BOTTOM

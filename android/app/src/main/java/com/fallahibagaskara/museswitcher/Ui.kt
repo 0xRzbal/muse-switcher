@@ -125,7 +125,7 @@ class Ui(val activity: Activity) {
         TextView(activity).apply {
             text = s; textSize = size; setTextColor(color)
             if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setLineSpacing(0f, 1.15f)
+            setLineSpacing(0f, 1.3f)
         }
 
     fun mutedLabel(s: String, size: Float = 13f): TextView = label(s, size, muted)
@@ -134,7 +134,7 @@ class Ui(val activity: Activity) {
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(card, 24, line)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             elevation = dp(2).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
@@ -144,8 +144,8 @@ class Ui(val activity: Activity) {
     fun compactCard(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(card, 22, line)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(card, 24, line)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             elevation = dp(1).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
@@ -155,7 +155,7 @@ class Ui(val activity: Activity) {
     fun bubbleBg(mine: Boolean): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         setColor(if (mine) accent else card)
-        val r = dp(18).toFloat(); val t = dp(4).toFloat()
+        val r = dp(20).toFloat(); val t = dp(6).toFloat()
         cornerRadii = if (mine)
             floatArrayOf(r, r, r, r, t, t, r, r)
         else
@@ -165,23 +165,23 @@ class Ui(val activity: Activity) {
 
     /** Small caps section heading. */
     fun sectionLabel(s: String): TextView = TextView(activity).apply {
-        text = s.uppercase(); textSize = 11f
+        text = s.uppercase(); textSize = 12f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         setTextColor(muted)
-        letterSpacing = 0.08f
+        letterSpacing = 0.06f
     }
 
     fun button(s: String, primary: Boolean = false, dangerBtn: Boolean = false, onClick: () -> Unit): Button =
         Button(activity).apply {
-            text = s; isAllCaps = false; textSize = 14f
+            text = s; isAllCaps = false; textSize = 15f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             when {
                 primary -> { background = rounded(accent, 24); setTextColor(Color.WHITE) }
                 dangerBtn -> { background = rounded(card, 24, line); setTextColor(danger) }
                 else -> { background = rounded(card, 24, line); setTextColor(this@Ui.text) }
             }
-            setPadding(dp(18), dp(10), dp(18), dp(10))
-            minHeight = dp(46); minimumHeight = dp(46)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            minHeight = dp(48); minimumHeight = dp(48)
             pressFeedback(this)
             setOnClickListener { onClick() }
         }
@@ -205,8 +205,8 @@ class Ui(val activity: Activity) {
         text = s; isAllCaps = false; textSize = 13f
         background = if (selected) rounded(accent, 20) else rounded(card, 20, line)
         setTextColor(if (selected) Color.WHITE else this@Ui.text)
-        setPadding(dp(12), dp(4), dp(12), dp(4))
-        minHeight = dp(36); minimumHeight = dp(36)
+        setPadding(dp(14), dp(6), dp(14), dp(6))
+        minHeight = dp(38); minimumHeight = dp(38)
         pressFeedback(this)
         setOnClickListener { onClick() }
     }
@@ -216,7 +216,8 @@ class Ui(val activity: Activity) {
             hint = hintText; setText(value)
             textSize = 15f; setTextColor(this@Ui.text); setHintTextColor(muted)
             background = rounded(card, 16, line)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            minHeight = dp(52)
             if (multiline) {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 gravity = Gravity.TOP or Gravity.START
@@ -248,6 +249,11 @@ class Ui(val activity: Activity) {
                     setStroke(dp(2), try { Color.parseColor(acc.colorHex) } catch (e: Exception) { accent })
                 }
                 clipToOutline = true
+                foreground = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), Color.argb(26, 255, 255, 255))
+                }
             }
             frame.addView(img, android.widget.FrameLayout.LayoutParams(size, size))
             AvatarLoader.load(activity, acc, url) { bmp -> img.setImageBitmap(bmp) }
@@ -262,7 +268,7 @@ class Ui(val activity: Activity) {
         setTextColor(if (active) indigo else muted)
         background = rounded(
             if (active) Color.argb(31, 88, 86, 214) else line, 12)
-        setPadding(dp(8), dp(3), dp(8), dp(3))
+        setPadding(dp(10), dp(4), dp(10), dp(4))
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
@@ -297,7 +303,7 @@ class Ui(val activity: Activity) {
 
     fun page(vararg children: View): ScrollView {
         val col = column(*children)
-        col.setPadding(dp(18), dp(18), dp(18), dp(32))
+        col.setPadding(dp(20), dp(16), dp(20), dp(36))
         return scroll(col)
     }
 
@@ -424,7 +430,7 @@ class Ui(val activity: Activity) {
             text = s; textSize = size
             setTextColor(Color.argb(alpha, 255, 255, 255))
             if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setLineSpacing(0f, 1.15f)
+            setLineSpacing(0f, 1.3f)
         }
 
     /** White capsule button with indigo text — the "Open" pill on the iOS summary card. */

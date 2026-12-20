@@ -806,9 +806,11 @@ class WebViewManager(
             // signals matching their real IP (dots hider still runs).
             // The handler is kept so error recovery stage 2 can remove it.
             if (!isPopup) {
-                val exit = store.account(accountId)?.proxy
+                val acc0 = store.account(accountId)
+                val exit = acc0?.proxy
                     ?.takeIf { it.isActive && RelayDefaults.isRelayHost(it.host) }
                     ?.username
+                    ?: if (acc0?.wgConfName != null && acc0.proxy?.isActive == true) "us" else null
                 standbyHandlers[accountId] = WebViewCompat.addDocumentStartJavaScript(
                     view, scripts.standby(exit),
                     setOf("https://muse.ai", "https://*.muse.ai")
@@ -1846,6 +1848,7 @@ class WebViewManager(
                     val exit = aa?.proxy
                         ?.takeIf { it.isActive && RelayDefaults.isRelayHost(it.host) }
                         ?.username
+                        ?: if (aa?.wgConfName != null && aa.proxy?.isActive == true) "us" else null
                     view.evaluateJavascript(scripts.standby(exit), null)
                 }
             }
