@@ -260,8 +260,9 @@ class Ui(val activity: Activity) {
                 }
                 val bmp = if (acc.avatarSeed < AvatarGen.ASSET_COUNT)
                     AvatarGen.assetBitmap(activity, acc.avatarSeed)
+                        ?: AvatarGen.bitmap(acc.avatarSeed, size * 2)
                 else AvatarGen.bitmap(acc.avatarSeed, size * 2)
-                if (bmp != null) setImageBitmap(bmp)
+                setImageBitmap(bmp)
             }
             frame.addView(img, android.widget.FrameLayout.LayoutParams(size, size))
         } else if (!url.isNullOrEmpty()) {

@@ -1457,15 +1457,24 @@ class MainActivity : Activity() {
      *  one automatically. */
     private fun ensureAvatars() {
         // avatarSeed: 0..47 = bundled generated avatar image index;
-        // >=1000 = procedural fallback once images run out.
-        fun valid(seed: Int) = seed in 0 until AvatarGen.ASSET_COUNT || seed >= 1000
-        val usedAssets = store.accounts.map { it.avatarSeed }
-            .filter { it in 0 until AvatarGen.ASSET_COUNT }.toMutableSet()
-        val usedCombos = store.accounts.map { it.avatarSeed }
-            .filter { it >= 1000 }.map { AvatarGen.comboKey(it) }.toMutableSet()
-        var changed = false
+        // >=1000 = procedural fallback, kept ONLY once every image is
+        // taken. Every account's look must be unique: duplicate image
+        // indices (e.g. from a backup import) and procedural seeds
+        // left over from v3.7 are reassigned to a free image.
+        val usedAssets = mutableSetOf<Int>()
+        val usedCombos = mutableSetOf<String>()
+        val needsSeed = mutableListOf<MuseAccount>()
         for (acc in store.accounts) {
-            if (valid(acc.avatarSeed)) continue
+            val seed = acc.avatarSeed
+            when {
+                seed in 0 until AvatarGen.ASSET_COUNT && usedAssets.add(seed) -> Unit
+                seed >= 1000 && usedCombos.add(AvatarGen.comboKey(seed)) &&
+                    store.accounts.count { it.avatarSeed in 0 until AvatarGen.ASSET_COUNT } >= AvatarGen.ASSET_COUNT -> Unit
+                else -> needsSeed.add(acc)
+            }
+        }
+        var changed = false
+        for (acc in needsSeed) {
             val start = (acc.id.hashCode() and 0x7fffffff) % AvatarGen.ASSET_COUNT
             var idx = -1
             for (k in 0 until AvatarGen.ASSET_COUNT) {
