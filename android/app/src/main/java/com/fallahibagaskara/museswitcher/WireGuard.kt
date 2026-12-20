@@ -21,8 +21,23 @@ object WireGuardManager {
         File(File(context.filesDir, "wg").apply { mkdirs() }, "$accountId.conf")
 
     /** Legacy hash port (v1.12.76); only a fallback before allocation. */
+    /** Legacy hash port (v1.12.76); only a fallback before allocation. */
     fun portFor(accountId: String): Int =
         18100 + (accountId.hashCode() and 0x7fffffff) % 400
+
+    /**
+     * Lowest free tunnel port >= 18100 not in [usedPorts]. Ports must
+     * be unique per account: a shared port would route one account
+     * through another account's tunnel.
+     */
+    fun allocatePort(usedPorts: Set<Int>, probeOpen: Boolean): Int {
+        var p = 18100
+        while (p < 20100) {
+            if (p !in usedPorts && (!probeOpen || !isPortOpen(p))) return p
+            p++
+        }
+        return p
+    }
 
     /**
      * Lowest free tunnel port >= 18100 not in [usedPorts]. Ports must

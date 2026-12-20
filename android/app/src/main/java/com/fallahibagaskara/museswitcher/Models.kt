@@ -138,6 +138,7 @@ data class MuseAccount(
         avatarUrl?.let { o.put("avatarUrl", it) }
         wgConfName?.let { o.put("wgConfName", it) }
         if (wgPort > 0) o.put("wgPort", wgPort)
+        if (wgPort > 0) o.put("wgPort", wgPort)
         return o
     }
 
@@ -164,6 +165,7 @@ data class MuseAccount(
                 autoApproveFull = o.optBoolean("autoApproveFull", false),
                 avatarUrl = o.optString("avatarUrl").ifEmpty { null },
                 wgConfName = o.optString("wgConfName").ifEmpty { null },
+                wgPort = o.optInt("wgPort", 0),
                 wgPort = o.optInt("wgPort", 0)
             )
         }

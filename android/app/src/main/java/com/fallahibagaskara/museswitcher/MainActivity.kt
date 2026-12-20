@@ -990,6 +990,36 @@ class MainActivity : Activity() {
         if (changed) store.saveAccounts()
     }
 
+    /** This account's WireGuard tunnel port (allocated, legacy hash as fallback). */
+    private fun wgPortOf(acc: MuseAccount): Int =
+        if (acc.wgPort > 0) acc.wgPort else WireGuardManager.portFor(acc.id)
+
+    /**
+     * Unique tunnel port per WireGuard account (v1.12.76 hash ports
+     * could collide and cross-route tunnels). Adopt the stored local
+     * proxy port when free, reallocate on collision.
+     */
+    private fun ensureWgPorts() {
+        val used = mutableSetOf<Int>()
+        var changed = false
+        for (acc in store.accounts) {
+            if (acc.wgConfName == null) continue
+            var p = acc.wgPort
+            if (p <= 0) {
+                val px = acc.proxy
+                p = if (px != null && px.host == "127.0.0.1" && px.type == ProxyType.SOCKS5) px.port else 0
+            }
+            if (p <= 0 || p in used) p = WireGuardManager.allocatePort(used, probeOpen = false)
+            if (acc.wgPort != p) { acc.wgPort = p; changed = true }
+            used.add(p)
+            val px = acc.proxy
+            if (px != null && px.host == "127.0.0.1" && px.type == ProxyType.SOCKS5 && px.port != p) {
+                acc.proxy = px.copy(port = p); changed = true
+            }
+        }
+        if (changed) store.saveAccounts()
+    }
+
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     private fun alert(title: String, message: String) {
@@ -2419,8 +2449,7 @@ class MainActivity : Activity() {
             // library config / turn off; state readable at a glance.
             inner.addView(ui.spacer(8))
             val wgOn = acc.wgConfName != null
-            val wgRunning = wgOn && WireGuardManager.isRunning(acc.id) &&
-                WireGuardManager.isPortOpen(WireGuardManager.portFor(acc.id))
+            val wgRunning = wgOn && WireGuardManager.isPortOpen(wgPortOf(acc))
             inner.addView(ui.button(
                 when {
                     wgRunning -> "\uD83C\uDF10 VPN ${acc.wgConfName} \u2713 \u203A"
