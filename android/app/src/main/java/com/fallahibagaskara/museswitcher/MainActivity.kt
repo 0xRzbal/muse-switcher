@@ -1057,9 +1057,14 @@ class MainActivity : Activity() {
     }
 
     private fun header(title: String, back: (() -> Unit)? = null): View {
+        // Same sizing as the account header everywhere (bal, 20 Dec):
+        // 46x38 icon back button, 38-tall row, glyph centred.
         val row = ui.row()
+        row.minimumHeight = ui.dp(38)
         if (back != null) {
-            row.addView(ui.button("‹ Back") { back() }, ui.lp(ui.wrap, end = 10))
+            row.addView(ui.iconBtn("‹", sizeDp = 38) { back() }.apply {
+                background = ui.rounded(ui.card, 19, ui.line); textSize = 18f
+            }, ui.lp(ui.dp(46), ui.dp(38), end = 10))
         }
         row.addView(ui.title(title, 21f), ui.lp(0, weight = 1f))
         return row
