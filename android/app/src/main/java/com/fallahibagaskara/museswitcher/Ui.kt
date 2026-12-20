@@ -36,24 +36,12 @@ class Ui(val activity: Activity) {
         (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    // Raw Brutalism Dark iOS (bal, 20 Dec): BlockFrame laws — square
-    // corners, 2dp structural borders, hard offset shadows, saturated
-    // pastels, uppercase display — on the dark iOS base.
-    val bg = if (dark) Color.parseColor("#0A0A0A") else Color.parseColor("#FFFDF5")
-    val card = if (dark) Color.parseColor("#161616") else Color.WHITE
-    val text = if (dark) Color.parseColor("#F5F5F5") else Color.parseColor("#000000")
-    val muted = if (dark) Color.parseColor("#A8A8A8") else Color.parseColor("#444444")
+    val bg = if (dark) Color.parseColor("#0D0D0D") else Color.parseColor("#F4F5F8")
+    val card = if (dark) Color.parseColor("#1E1E1E") else Color.WHITE
+    val text = if (dark) Color.parseColor("#F5F5F5") else Color.parseColor("#16181F")
+    val muted = if (dark) Color.parseColor("#A3A3A3") else Color.parseColor("#6B7186")
     val line = if (dark) Color.parseColor("#2E2E2E") else Color.parseColor("#E3E6EE")
-    /** Structural border colour: white on dark, black on light. */
-    val ink = if (dark) Color.parseColor("#F5F5F5") else Color.parseColor("#000000")
     val accent = Color.parseColor("#2F6BFF")
-    /** Brutalist CTA yellow + pastel set (BlockFrame palette). */
-    val cta = Color.parseColor("#F7CB46")
-    val onCta = Color.parseColor("#000000")
-    val pPink = Color.parseColor("#FE90E8")
-    val pBlue = Color.parseColor("#C0F7FE")
-    val pGreen = Color.parseColor("#99E885")
-    val pCream = Color.parseColor("#FFDC8B")
     val danger = Color.parseColor("#FF453A")
     val warn = Color.parseColor("#FF9F0A")
 
@@ -96,29 +84,13 @@ class Ui(val activity: Activity) {
 
     fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
 
-    /** Brutalist block: square corners always; radiusDp kept for call
-     *  compatibility but ignored. Borders are 2dp structural ink. */
     fun rounded(fill: Int, radiusDp: Int = 16, stroke: Int? = null): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(fill)
-            cornerRadius = 0f
-            if (stroke != null) setStroke(dp(2), stroke)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (stroke != null) setStroke(dp(1), stroke)
         }
-
-    /** Card block with hard offset shadow (zero blur, bottom-right). */
-    fun brutal(fill: Int, shadowColor: Int, offsetDp: Int = 6): android.graphics.drawable.LayerDrawable {
-        val shadow = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE; setColor(shadowColor)
-        }
-        val face = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE; setColor(fill); setStroke(dp(2), ink)
-        }
-        return android.graphics.drawable.LayerDrawable(arrayOf(shadow, face)).apply {
-            setLayerInset(0, dp(offsetDp), dp(offsetDp), 0, 0)
-            setLayerInset(1, 0, 0, dp(offsetDp), dp(offsetDp))
-        }
-    }
 
     fun column(vararg children: View): LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -144,8 +116,8 @@ class Ui(val activity: Activity) {
     val match: Int get() = ViewGroup.LayoutParams.MATCH_PARENT
 
     fun title(s: String, size: Float = 24f): TextView = TextView(activity).apply {
-        text = s.uppercase(); textSize = size; setTextColor(this@Ui.text)
-        letterSpacing = -0.02f
+        text = s; textSize = size; setTextColor(this@Ui.text)
+        letterSpacing = -0.01f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
 
@@ -161,8 +133,9 @@ class Ui(val activity: Activity) {
     fun cardView(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = brutal(card, cta)
-            setPadding(dp(16), dp(16), dp(22), dp(22))
+            background = rounded(card, 24, line)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            elevation = dp(2).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
         }
@@ -171,8 +144,9 @@ class Ui(val activity: Activity) {
     fun compactCard(content: View, onClick: (() -> Unit)? = null): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = brutal(card, ink, 4)
-            setPadding(dp(16), dp(14), dp(20), dp(18))
+            background = rounded(card, 24, line)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            elevation = dp(1).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
         }
@@ -181,27 +155,30 @@ class Ui(val activity: Activity) {
     fun bubbleBg(mine: Boolean): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         setColor(if (mine) accent else card)
-        cornerRadius = 0f
-        setStroke(dp(2), ink)
+        val r = dp(20).toFloat(); val t = dp(6).toFloat()
+        cornerRadii = if (mine)
+            floatArrayOf(r, r, r, r, t, t, r, r)
+        else
+            floatArrayOf(r, r, r, r, r, r, t, t)
+        if (!mine) setStroke(dp(1), line)
     }
 
     /** Small caps section heading. */
     fun sectionLabel(s: String): TextView = TextView(activity).apply {
         text = s.uppercase(); textSize = 12f
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        setTextColor(this@Ui.text)
-        letterSpacing = 0.1f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setTextColor(muted)
+        letterSpacing = 0.06f
     }
 
     fun button(s: String, primary: Boolean = false, dangerBtn: Boolean = false, onClick: () -> Unit): Button =
         Button(activity).apply {
-            text = s.uppercase(); isAllCaps = false; textSize = 14f
-            letterSpacing = 0.04f
+            text = s; isAllCaps = false; textSize = 15f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             when {
-                primary -> { background = brutal(cta, ink, 4); setTextColor(onCta) }
-                dangerBtn -> { background = rounded(card, 0, ink); setTextColor(danger) }
-                else -> { background = rounded(card, 0, ink); setTextColor(this@Ui.text) }
+                primary -> { background = rounded(accent, 24); setTextColor(Color.WHITE) }
+                dangerBtn -> { background = rounded(card, 24, line); setTextColor(danger) }
+                else -> { background = rounded(card, 24, line); setTextColor(this@Ui.text) }
             }
             setPadding(dp(20), dp(12), dp(20), dp(12))
             minHeight = dp(48); minimumHeight = dp(48)
@@ -214,22 +191,20 @@ class Ui(val activity: Activity) {
         v.setOnTouchListener { view, ev ->
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN ->
-                    view.animate().translationX(dp(2).toFloat()).translationY(dp(2).toFloat())
-                        .setDuration(100).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                    view.animate().scaleX(0.96f).scaleY(0.96f)
+                        .setDuration(150).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
-                    view.animate().translationX(0f).translationY(0f)
-                        .setDuration(100).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                    view.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(150).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
             }
             false
         }
     }
 
     fun chip(s: String, selected: Boolean, onClick: () -> Unit): Button = Button(activity).apply {
-        text = s.uppercase(); isAllCaps = false; textSize = 12f
-        letterSpacing = 0.05f
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        background = if (selected) rounded(cta, 0, ink) else rounded(card, 0, ink)
-        setTextColor(if (selected) onCta else this@Ui.text)
+        text = s; isAllCaps = false; textSize = 13f
+        background = if (selected) rounded(accent, 20) else rounded(card, 20, line)
+        setTextColor(if (selected) Color.WHITE else this@Ui.text)
         setPadding(dp(14), dp(6), dp(14), dp(6))
         minHeight = dp(38); minimumHeight = dp(38)
         pressFeedback(this)
@@ -240,7 +215,7 @@ class Ui(val activity: Activity) {
         EditText(activity).apply {
             hint = hintText; setText(value)
             textSize = 15f; setTextColor(this@Ui.text); setHintTextColor(muted)
-            background = rounded(card, 0, ink)
+            background = rounded(card, 16, line)
             setPadding(dp(16), dp(14), dp(16), dp(14))
             minHeight = dp(52)
             if (multiline) {
@@ -270,13 +245,14 @@ class Ui(val activity: Activity) {
             val img = android.widget.ImageView(activity).apply {
                 scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
                 background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE; setColor(line)
+                    shape = GradientDrawable.OVAL; setColor(line)
+                    setStroke(dp(2), try { Color.parseColor(acc.colorHex) } catch (e: Exception) { accent })
                 }
                 clipToOutline = true
                 foreground = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
+                    shape = GradientDrawable.OVAL
                     setColor(Color.TRANSPARENT)
-                    setStroke(dp(2), ink)
+                    setStroke(dp(1), Color.argb(26, 255, 255, 255))
                 }
             }
             frame.addView(img, android.widget.FrameLayout.LayoutParams(size, size))
@@ -290,8 +266,8 @@ class Ui(val activity: Activity) {
         Button(activity).apply {
             text = glyph; isAllCaps = false; textSize = 16f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            background = if (primary) brutal(cta, ink, 3) else rounded(card, 0, ink)
-            setTextColor(if (primary) onCta else this@Ui.text)
+            background = if (primary) rounded(accent, 14) else rounded(card, 14, line)
+            setTextColor(if (primary) Color.WHITE else this@Ui.text)
             setPadding(0, 0, 0, 0)
             minWidth = dp(sizeDp); minimumWidth = dp(sizeDp)
             minHeight = dp(sizeDp); minimumHeight = dp(sizeDp)
@@ -305,8 +281,8 @@ class Ui(val activity: Activity) {
             text = s; isAllCaps = false; textSize = 13f; maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            background = if (primary) rounded(cta, 0, ink) else rounded(bg, 0, ink)
-            setTextColor(if (primary) onCta else this@Ui.text)
+            background = if (primary) rounded(accent, 21) else rounded(bg, 21, line)
+            setTextColor(if (primary) Color.WHITE else this@Ui.text)
             setPadding(dp(6), dp(6), dp(6), dp(6))
             minHeight = dp(42); minimumHeight = dp(42)
             pressFeedback(this)
@@ -318,27 +294,27 @@ class Ui(val activity: Activity) {
         text = s; textSize = 12f; maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        setTextColor(if (on) onCta else muted)
-        background = rounded(if (on) pGreen else bg, 0, ink)
+        setTextColor(if (on) Color.WHITE else muted)
+        background = rounded(if (on) accent else bg, 12, if (on) null else line)
         setPadding(dp(10), dp(4), dp(10), dp(4))
     }
 
     /** Hairline divider in the theme line colour. */
     fun divider(): View = View(activity).apply {
-        setBackgroundColor(ink)
-        layoutParams = LinearLayout.LayoutParams(match, dp(2))
+        setBackgroundColor(line)
+        layoutParams = LinearLayout.LayoutParams(match, dp(1))
     }
 
-    /** Brutalist section card: square icon tile + uppercase title.
+    /** Section card: icon tile + title + subtitle; collapsible keeps long screens short.
      *  Collapsible sections keep long screens short (bal, 20 Dec). */
     fun sectionCard(glyph: String, colorHex: String, title: String, subtitle: String,
                     content: View, collapsible: Boolean = false, startExpanded: Boolean = true,
                     onClick: (() -> Unit)? = null): LinearLayout {
         val inner = column()
         val head = row()
-        head.addView(colorTile(glyph, colorHex, 38, 18f, 0))
+        head.addView(colorTile(glyph, colorHex, 38, 18f, 11))
         val tc = column()
-        tc.addView(label(title.uppercase(), 15f, text, true))
+        tc.addView(label(title, 16f, text, true))
         tc.addView(mutedLabel(subtitle, 12f))
         head.addView(tc, lp(0, weight = 1f, start = 12))
         val chev = label(if (startExpanded) "\u25BE" else "\u25B8", 16f, text, true)
@@ -364,8 +340,9 @@ class Ui(val activity: Activity) {
     fun badge(s: String, active: Boolean): TextView = TextView(activity).apply {
         text = s; textSize = 12f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        setTextColor(if (active) onCta else muted)
-        background = rounded(if (active) pBlue else card, 0, ink)
+        setTextColor(if (active) indigo else muted)
+        background = rounded(
+            if (active) Color.argb(31, 88, 86, 214) else line, 12)
         setPadding(dp(10), dp(4), dp(10), dp(4))
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -383,9 +360,8 @@ class Ui(val activity: Activity) {
         textSize = sizeDp * 0.42f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
+            shape = GradientDrawable.OVAL
             setColor(try { Color.parseColor(colorHex) } catch (e: Exception) { accent })
-            setStroke(dp(2), ink)
         }
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
     }
@@ -435,21 +411,27 @@ class Ui(val activity: Activity) {
         private var shader: android.graphics.LinearGradient? = null
         private var shaderKey = 0
         override fun onDraw(canvas: Canvas) {
+            val r = height / 2f
             paint.shader = null
-            paint.style = Paint.Style.FILL
             paint.color = line
-            canvas.drawRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
-            if (shownF > 0f) {
-                val w = width * shownF / 100f
-                paint.color = barColor
-                canvas.drawRect(RectF(0f, 0f, w, height.toFloat()), paint)
+            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
+            if (shownF <= 0f) return
+            val w = maxOf(height.toFloat(), width * shownF / 100f)
+            val key = barColor * 31 + width
+            if (shader == null || shaderKey != key) {
+                val light = android.graphics.Color.rgb(
+                    minOf(255, android.graphics.Color.red(barColor) + 45),
+                    minOf(255, android.graphics.Color.green(barColor) + 45),
+                    minOf(255, android.graphics.Color.blue(barColor) + 45))
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, w, 0f, barColor, light, android.graphics.Shader.TileMode.CLAMP)
+                shaderKey = key
             }
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dp(2).toFloat()
-            paint.color = ink
-            canvas.drawRect(RectF(dp(1).toFloat(), dp(1).toFloat(),
-                width - dp(1).toFloat(), height - dp(1).toFloat()), paint)
-            paint.style = Paint.Style.FILL
+            paint.shader = shader
+            canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
+            paint.shader = null
+            paint.color = android.graphics.Color.WHITE
+            canvas.drawCircle(w - r, r, r * 0.42f, paint)
         }
     }
 
@@ -474,21 +456,14 @@ class Ui(val activity: Activity) {
         }
         override fun onDetachedFromWindow() { animator?.cancel(); super.onDetachedFromWindow() }
         override fun onDraw(canvas: Canvas) {
-            paint.style = Paint.Style.FILL
+            val r = height / 2f
             paint.color = line
-            canvas.drawRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
-            if (shown > 0f) {
-                val pct = remainingPercent.coerceIn(0, 100)
-                paint.color = colorOverride ?: quotaColor(pct)
-                val w = width * shown / 100f
-                canvas.drawRect(RectF(0f, 0f, w, height.toFloat()), paint)
-            }
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dp(2).toFloat()
-            paint.color = ink
-            canvas.drawRect(RectF(dp(1).toFloat(), dp(1).toFloat(),
-                width - dp(1).toFloat(), height - dp(1).toFloat()), paint)
-            paint.style = Paint.Style.FILL
+            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
+            if (shown <= 0f) return
+            val pct = remainingPercent.coerceIn(0, 100)
+            paint.color = colorOverride ?: quotaColor(pct)
+            val w = maxOf(height.toFloat(), width * shown / 100f)
+            canvas.drawRoundRect(RectF(0f, 0f, w, height.toFloat()), r, r, paint)
         }
     }.apply { layoutParams = LinearLayout.LayoutParams(match, dp(heightDp)) }
 
@@ -577,12 +552,12 @@ class Ui(val activity: Activity) {
     fun gradientTile(glyph: String, sizeDp: Int = 52, glyphSize: Float = 22f, radiusDp: Int = 15): TextView =
         TextView(activity).apply {
             text = glyph; gravity = Gravity.CENTER
-            setTextColor(onCta); textSize = glyphSize
+            setTextColor(Color.WHITE); textSize = glyphSize
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                setColor(cta)
-                cornerRadius = 0f
-                setStroke(dp(2), ink)
+                colors = intArrayOf(heroStart, heroEnd)
+                orientation = GradientDrawable.Orientation.TL_BR
+                cornerRadius = dp(radiusDp).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
@@ -591,13 +566,11 @@ class Ui(val activity: Activity) {
     fun colorTile(glyph: String, colorHex: String, sizeDp: Int = 36, glyphSize: Float = 18f, radiusDp: Int = 9): TextView =
         TextView(activity).apply {
             text = glyph; gravity = Gravity.CENTER
-            setTextColor(onCta); textSize = glyphSize
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(Color.WHITE); textSize = glyphSize
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 setColor(try { Color.parseColor(colorHex) } catch (e: Exception) { accent })
-                cornerRadius = 0f
-                setStroke(dp(2), ink)
+                cornerRadius = dp(radiusDp).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
@@ -609,9 +582,8 @@ class Ui(val activity: Activity) {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            setColor(card)
-            cornerRadius = 0f
-            setStroke(dp(2), ink)
+            setColor(line)
+            cornerRadius = dp(12).toFloat()
         }
         setPadding(dp(8), dp(3), dp(8), dp(3))
     }
