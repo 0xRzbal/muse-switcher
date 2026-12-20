@@ -281,6 +281,9 @@ class MainActivity : Activity() {
             ids
         }
         webViews.onAvatarUpdated = { refreshSoft() }
+        Thread {
+            for (i in 0 until AvatarGen.ASSET_COUNT) AvatarGen.assetBitmap(this, i)
+        }.start()
         webViews.onRendererGone = { id ->
             if ((screen as? Screen.Account)?.id == id) {
                 toast("That account's page was reclaimed by Android. Reopening it…")
@@ -791,7 +794,7 @@ class MainActivity : Activity() {
             for (m in g.members) {
                 val a = store.account(m.accountId)
                 sb.append(m.accountId).append('=').append(a?.name ?: "?").append('@')
-                    .append(a?.avatarUrl?.hashCode() ?: 0).append('#')
+                    .append(a?.avatarSeed ?: -1).append('#')
                     .append(a?.colorHex ?: "-").append(',')
             }
             val last = g.messages.lastOrNull()
@@ -814,7 +817,7 @@ class MainActivity : Activity() {
                 .append(acc.proxy?.badgeText ?: "-").append(':')
                 .append(acc.autoApprove).append(':')
                 .append(acc.autoApproveModeLabel).append(':')
-                .append(acc.avatarUrl ?: "-").append(':')
+                .append(acc.avatarSeed).append(':')
                 .append(acc.colorHex).append(':')
                 .append(acc.email ?: "-").append(':')
                 .append('|')
@@ -1394,6 +1397,39 @@ class MainActivity : Activity() {
      *  install/update, process restart), start it in the background
      *  and refresh the current screen once it is up. */
     private val wgLastAttempt = HashMap<String, Long>()
+    /** Tunnel up/down cache for UI rendering; socket probes run on a
+     *  background thread so screen builds never block on connect(). */
+    private val wgPortCache = HashMap<Int, Boolean>()
+    private fun wgRunningCached(acc: MuseAccount): Boolean {
+        if (acc.wgConfName == null) return false
+        val port = wgPortOf(acc)
+        wgPortCache[port]?.let { return it }
+        refreshWgCache()
+        return false
+    }
+    private var wgCacheRefreshing = false
+    private fun refreshWgCache() {
+        if (wgCacheRefreshing) return
+        wgCacheRefreshing = true
+        Thread {
+            val ports = store.accounts.filter { it.wgConfName != null }
+                .map { wgPortOf(it) }.distinct()
+            var changed = false
+            for (p in ports) {
+                val open = WireGuardManager.isPortOpen(p)
+                if (wgPortCache[p] != open) { wgPortCache[p] = open; changed = true }
+            }
+            wgCacheRefreshing = false
+            if (changed) runOnUiThread {
+                when (screen) {
+                    Screen.Manage -> show(Screen.Manage)
+                    Screen.Settings -> show(Screen.Settings)
+                    is Screen.Proxy -> show(screen)
+                    else -> { }
+                }
+            }
+        }.start()
+    }
     private fun ensureWgRunning(acc: MuseAccount) {
         if (acc.wgConfName == null) return
         val port = wgPortOf(acc)
@@ -1406,6 +1442,7 @@ class MainActivity : Activity() {
         wgLastAttempt[acc.id] = now
         Thread {
             val ok = WireGuardManager.start(this, acc.id, port)
+            wgPortCache[port] = ok
             wgStarting.remove(acc.id)
             if (ok) runOnUiThread {
                 if (screen == Screen.Settings) show(Screen.Settings)
@@ -1493,7 +1530,7 @@ class MainActivity : Activity() {
             r.addView(ui.accountAvatar(acc, 30))
             r.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f, start = 10))
             val cur = acc.wgConfName
-            val running = cur != null && WireGuardManager.isPortOpen(wgPortOf(acc))
+            val running = cur != null && wgRunningCached(acc)
             r.addView(ui.stateChip(
                 when {
                     cur == null -> "Tidak pakai"
@@ -2514,7 +2551,7 @@ class MainActivity : Activity() {
             val nameCol = ui.column()
             nameCol.addView(ui.label(acc.name, 16f, ui.text, true))
             val wgOn = acc.wgConfName != null
-            val wgRunning = wgOn && WireGuardManager.isPortOpen(wgPortOf(acc))
+            val wgRunning = wgOn && wgRunningCached(acc)
             val routeText = when {
                 wgRunning -> "VPN ${acc.wgCountry ?: "WireGuard"} · ${acc.wgTz ?: "aktif"}"
                 wgOn -> "VPN belum jalan"
@@ -2641,7 +2678,7 @@ class MainActivity : Activity() {
         val proxyPointsWg = acc.proxy?.let {
             it.enabled && it.type == ProxyType.SOCKS5 && it.host == "127.0.0.1" && it.port == wgPort
         } == true
-        val wgRunningNow = acc.wgConfName != null && WireGuardManager.isPortOpen(wgPort)
+        val wgRunningNow = acc.wgConfName != null && wgRunningCached(acc)
         stCol.addView(ui.label(
             when {
                 wgRunningNow -> "VPN ${acc.wgCountry ?: "WireGuard"} \u00B7 ${acc.wgTz ?: "aktif"}"
