@@ -1214,9 +1214,9 @@ class MainActivity : Activity() {
         subChip.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
         titleCol.addView(subChip, ui.lp(ui.wrap))
         titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.button("\u2630") { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.dp(46), end = 8))
-        titleRow.addView(ui.button("\u2699") { show(Screen.Settings) }, ui.lp(ui.dp(46), end = 8))
-        titleRow.addView(ui.button("+", primary = true) { show(Screen.AddAccount) }, ui.lp(ui.dp(46)))
+        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 46) { manageSelected.clear(); show(Screen.Manage) }, ui.lp(ui.wrap, end = 8))
+        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 46) { show(Screen.Settings) }, ui.lp(ui.wrap, end = 8))
+        titleRow.addView(ui.iconBtn("+", primary = true, sizeDp = 46) { show(Screen.AddAccount) }, ui.lp(ui.wrap))
         col.addView(titleRow)
         col.addView(ui.spacer(16))
 
@@ -1249,10 +1249,10 @@ class MainActivity : Activity() {
                 val snap = store.quota[acc.id]
                 val inner = ui.column()
                 val r = ui.row()
-                r.addView(ui.accountAvatar(acc, 40))
+                r.addView(ui.accountAvatar(acc, 46))
                 val names = ui.column()
                 val nameRow = ui.row()
-                nameRow.addView(ui.label(acc.name, 15f, ui.text, true))
+                nameRow.addView(ui.label(acc.name, 16f, ui.text, true))
                 val proxy = acc.proxy
                 if (proxy != null) {
                     nameRow.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap, start = 8))
@@ -1288,7 +1288,7 @@ class MainActivity : Activity() {
                     if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f)
                 r.addView(chevronView)
                 inner.addView(r)
-                inner.addView(ui.spacer(8))
+                inner.addView(ui.spacer(10))
                 if (snap == null) {
                     dashRefs[acc.id] = DashRefs(subtitleView, chevronView, null, null, null, null, null)
                     inner.addView(ui.mutedLabel(
@@ -1349,7 +1349,7 @@ class MainActivity : Activity() {
                         .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
                 }
                 col.addView(card)
-                col.addView(ui.spacer(8))
+                col.addView(ui.spacer(10))
             }
         }
 
@@ -1383,96 +1383,6 @@ class MainActivity : Activity() {
         val col = ui.column()
         col.addView(header("Settings") { show(Screen.Dashboard) })
         col.addView(ui.spacer(16))
-        val autoApproveInner = ui.column()
-        val backupInner = ui.column()
-
-        // ---- Auto-approve audit (populated here, attached last) ----
-        val aaInner = autoApproveInner
-        aaInner.addView(ui.label("Auto-approve — klik otomatis kartu Allow", 17f, ui.text, true))
-        aaInner.addView(ui.spacer(6))
-        val aaOnCount = store.accounts.count { it.autoApprove }
-        aaInner.addView(ui.label(
-            if (aaOnCount > 0) "Status: $aaOnCount dari ${store.accounts.size} akun AKTIF"
-            else "Status: belum ada akun yang aktif",
-            14f, if (aaOnCount > 0) 0xFF30D158.toInt() else ui.muted, true))
-        aaInner.addView(ui.spacer(8))
-        aaInner.addView(ui.mutedLabel(
-            "Di chat Muse sering muncul kartu persetujuan \u201CAllow / Approve\u201D. " +
-                "Kalau auto-approve aktif, app yang ngeklik tombol itu buat kamu.\n\n" +
-                "Sekali ketuk tombol \uD83D\uDEE1 di Kelola akun = FULL aktif; ketuk lagi = mati. " +
-                "FULL mengklik semua kartu Allow/Approve, termasuk pembayaran/hapus/password. " +
-                "Cuma \u201CAlways allow\u201D yang nggak pernah diklik.", 13f))
-        aaInner.addView(ui.spacer(10))
-        aaInner.addView(ui.label("Status per akun", 14f, ui.text, true))
-        aaInner.addView(ui.spacer(6))
-        for (acc in store.accounts) {
-            val row = ui.row()
-            row.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f))
-            val st = ui.label(
-                if (acc.autoApprove) "${acc.autoApproveModeLabel.uppercase()} \u2713" else "Mati",
-                12f, if (acc.autoApprove) 0xFF30D158.toInt() else ui.muted, true)
-            st.background = ui.rounded(ui.card, 10,
-                if (acc.autoApprove) 0xFF30D158.toInt() else ui.line)
-            st.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
-            row.addView(st, ui.lp(ui.wrap))
-            aaInner.addView(row)
-            aaInner.addView(ui.spacer(6))
-        }
-        aaInner.addView(ui.button("Atur per akun di Kelola akun") {
-            manageSelected.clear(); show(Screen.Manage)
-        }, ui.lp(ui.match))
-        aaInner.addView(ui.spacer(14))
-        val bgOn = AutoApproveService.isEnabled(this)
-        aaInner.addView(ui.label(
-            if (bgOn) "\uD83C\uDF19 Background mode: ON" else "\uD83C\uDF19 Background mode: OFF",
-            14f, if (bgOn) ui.warn else ui.text, true))
-        aaInner.addView(ui.spacer(4))
-        aaInner.addView(ui.mutedLabel(
-            "ON = auto-approve tetap jalan walau app ditutup (ada notif permanen + tombol Stop; " +
-                "makan baterai dikit). OFF = cuma jalan selagi app terbuka. " +
-                "Akun ber-proxy aktif dilewati di background mode.", 13f))
-        aaInner.addView(ui.spacer(8))
-        aaInner.addView(ui.button(
-            if (bgOn) "Matikan background mode" else "Nyalakan background mode"
-        ) { toggleBackgroundAutoApprove() }, ui.lp(ui.match))
-        aaInner.addView(ui.spacer(14))
-        aaInner.addView(ui.label("Klik terakhir", 14f, ui.text, true))
-        aaInner.addView(ui.spacer(4))
-        if (store.autoApproveLog.isEmpty()) {
-            aaInner.addView(ui.mutedLabel(
-                "Belum ada klik tercatat. Begitu auto-approve ngeklik kartu, catatannya muncul di sini " +
-                    "dan toast \uD83D\uDEE1 nongol pas kejadian.", 13f))
-        } else {
-            val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
-            for (entry in store.autoApproveLog.takeLast(10).reversed()) {
-                aaInner.addView(ui.spacer(4))
-                aaInner.addView(ui.label(
-                    "\uD83D\uDEE1 ${entry.accountName} \u00B7 \u201C${entry.label}\u201D \u00B7 ${fmt.format(Date(entry.at))}",
-                    13f, ui.text))
-            }
-        }
-        aaInner.addView(ui.spacer(8))
-
-        // ---- Backup (iOS DashboardView.backupSection; Android's dialog covers export + import) ----
-        // Static full-width card above Auto-approve.
-        val bkInner = backupInner
-        bkInner.addView(ui.label("Backup", 17f, ui.text, true))
-        bkInner.addView(ui.spacer(12))
-        val bkRow = ui.row()
-        bkRow.addView(ui.colorTile("⇪", "#007AFF", 36, 18f, 9))
-        val bkCol = ui.column()
-        bkCol.addView(ui.label("Export / Import backup", 15f, ui.text, true))
-        bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
-        bkRow.addView(bkCol, ui.lp(0, weight = 1f, start = 12))
-        bkRow.addView(ui.label("›", 22f, ui.muted))
-        bkInner.addView(bkRow)
-        bkInner.addView(ui.spacer(8))
-        bkInner.addView(ui.mutedLabel(
-            "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
-                "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
-
-        // Backup, then Auto-approve last: both static full-width.
-        // (With no accounts, Group Chats already added the 24dp gap.)
 
         // ---- WireGuard library (bal, 20 Dec): import once in
         // Settings, assign to accounts without re-uploading. ----
@@ -1480,13 +1390,7 @@ class MainActivity : Activity() {
             acc.wgConfName?.let { WireGuardManager.liftToLib(this, acc.id, it) }
         }
         val wgInner = ui.column()
-        wgInner.addView(ui.label("WireGuard — VPN per akun", 17f, ui.text, true))
-        wgInner.addView(ui.spacer(6))
-        wgInner.addView(ui.mutedLabel(
-            "Impor file .conf sekali di sini, lalu pasang ke akun mana pun. " +
-                "Tiap akun jalan dengan tunnel-nya sendiri.", 13f))
-        wgInner.addView(ui.spacer(10))
-        wgInner.addView(ui.button("Impor file .conf") {
+        wgInner.addView(ui.button("Impor file .conf", primary = true) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 setType("*/*")
@@ -1496,13 +1400,14 @@ class MainActivity : Activity() {
         }, ui.lp(ui.match))
         val libNames = WireGuardManager.listLib(this)
         if (libNames.isEmpty()) {
-            wgInner.addView(ui.spacer(8))
+            wgInner.addView(ui.spacer(10))
             wgInner.addView(ui.mutedLabel("Belum ada config. Impor file .conf dari Proton/WireGuard.", 13f))
         }
         for (name in libNames) {
-            wgInner.addView(ui.spacer(8))
+            wgInner.addView(ui.spacer(10))
             val r = ui.row()
-            r.addView(ui.label(name, 14f, ui.text, true), ui.lp(0, weight = 1f))
+            r.addView(ui.colorTile("\uD83D\uDCC4", "#64D2FF", 32, 15f, 9))
+            r.addView(ui.label(name, 14f, ui.text, true), ui.lp(0, weight = 1f, start = 10))
             r.addView(ui.textButton("Hapus") {
                 WireGuardManager.deleteLib(this, name)
                 toast("Config $name dihapus dari library.")
@@ -1511,37 +1416,146 @@ class MainActivity : Activity() {
             wgInner.addView(r)
         }
         wgInner.addView(ui.spacer(14))
+        wgInner.addView(ui.divider())
+        wgInner.addView(ui.spacer(12))
         wgInner.addView(ui.label("Pasang ke akun", 14f, ui.text, true))
+        wgInner.addView(ui.mutedLabel("Ketuk akun untuk ganti config atau matikan VPN-nya.", 12f))
         for (acc in store.accounts) {
-            wgInner.addView(ui.spacer(8))
+            wgInner.addView(ui.spacer(10))
             val r = ui.row()
-            r.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f))
+            r.addView(ui.accountAvatar(acc, 30))
+            r.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f, start = 10))
             val cur = acc.wgConfName
             val running = cur != null && WireGuardManager.isPortOpen(wgPortOf(acc))
-            r.addView(ui.badge(
-                when { cur == null -> "Tidak pakai"; running -> "$cur ✓"; else -> cur },
-                cur != null))
+            r.addView(ui.stateChip(
+                when {
+                    cur == null -> "Tidak pakai"
+                    running -> "${acc.wgCountry ?: "VPN"} \u2713"
+                    else -> "Belum jalan"
+                }, running))
             r.setOnClickListener { wgDialogFromManage = false; wgAssignDialog(acc) }
             r.isClickable = true
             wgInner.addView(r)
         }
-        col.addView(ui.sectionLabel("WireGuard"))
-        col.addView(ui.spacer(8))
-        col.addView(ui.cardView(wgInner))
-        col.addView(ui.spacer(24))
-        col.addView(ui.sectionLabel("Backup"))
-        col.addView(ui.spacer(8))
-        col.addView(ui.cardView(backupInner) { backupMenu() })
-        col.addView(ui.spacer(24))
-        col.addView(ui.sectionLabel("Auto-approve"))
-        col.addView(ui.spacer(8))
-        col.addView(ui.cardView(autoApproveInner))
-        col.addView(ui.spacer(12))
+        col.addView(ui.sectionCard("\uD83C\uDF10", "#64D2FF", "WireGuard — VPN per akun",
+            "Impor .conf sekali, pasang ke akun mana pun", wgInner))
+        col.addView(ui.spacer(16))
+
+        // ---- Backup ----
+        val bkInner = ui.column()
+        val bkRow = ui.row()
+        val bkCol = ui.column()
+        bkCol.addView(ui.label("Export / Import backup", 15f, ui.text, true))
+        bkCol.addView(ui.mutedLabel("Plain cookies backup (JSON)", 12f))
+        bkRow.addView(bkCol, ui.lp(0, weight = 1f))
+        bkRow.addView(ui.label("›", 22f, ui.muted))
+        bkInner.addView(bkRow)
+        bkInner.addView(ui.spacer(8))
+        bkInner.addView(ui.mutedLabel(
+            "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
+                "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
+        col.addView(ui.sectionCard("⇪", "#007AFF", "Backup",
+            "Pindah akun antar-device tanpa login ulang", bkInner) { backupMenu() })
+        col.addView(ui.spacer(16))
+
+        // ---- Auto-approve ----
+        val aaInner = ui.column()
+        val aaOnCount = store.accounts.count { it.autoApprove }
+        aaInner.addView(ui.row().apply {
+            addView(ui.label(
+                if (aaOnCount > 0) "$aaOnCount dari ${store.accounts.size} akun aktif"
+                else "Belum ada akun yang aktif",
+                14f, if (aaOnCount > 0) 0xFF30D158.toInt() else ui.muted, true),
+                ui.lp(0, weight = 1f))
+            addView(ui.stateChip(if (aaOnCount > 0) "AKTIF" else "MATI", aaOnCount > 0))
+        })
+        aaInner.addView(ui.spacer(8))
+        aaInner.addView(ui.mutedLabel(
+            "App ngeklik kartu \u201CAllow / Approve\u201D buat kamu. Sekali ketuk tombol \uD83D\uDEE1 " +
+                "di Kelola akun = FULL aktif; ketuk lagi = mati. FULL mengklik semua kartu, " +
+                "termasuk pembayaran/hapus/password — cuma \u201CAlways allow\u201D yang nggak pernah diklik.", 13f))
+        aaInner.addView(ui.spacer(12))
+        aaInner.addView(ui.divider())
+        aaInner.addView(ui.spacer(10))
+        aaInner.addView(ui.label("Status per akun", 14f, ui.text, true))
+        aaInner.addView(ui.mutedLabel("Ketuk akun untuk nyalakan/matikan langsung.", 12f))
+        for (acc in store.accounts) {
+            aaInner.addView(ui.spacer(10))
+            val row = ui.row()
+            row.addView(ui.accountAvatar(acc, 30))
+            row.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f, start = 10))
+            row.addView(ui.stateChip(
+                if (acc.autoApprove) "FULL \u2713" else "Mati", acc.autoApprove))
+            row.setOnClickListener { toggleAutoApproveFromSettings(acc) }
+            row.isClickable = true
+            aaInner.addView(row)
+        }
+        aaInner.addView(ui.spacer(14))
+        aaInner.addView(ui.divider())
+        aaInner.addView(ui.spacer(12))
+        val bgOn = AutoApproveService.isEnabled(this)
+        aaInner.addView(ui.row().apply {
+            addView(ui.label("\uD83C\uDF19 Background mode", 14f, ui.text, true), ui.lp(0, weight = 1f))
+            addView(ui.stateChip(if (bgOn) "ON" else "OFF", bgOn))
+        })
+        aaInner.addView(ui.spacer(4))
+        aaInner.addView(ui.mutedLabel(
+            "ON = auto-approve tetap jalan walau app ditutup (notif permanen + tombol Stop; " +
+                "makan baterai dikit). OFF = cuma jalan selagi app terbuka. " +
+                "Akun ber-proxy aktif dilewati di background mode.", 13f))
+        aaInner.addView(ui.spacer(8))
+        aaInner.addView(ui.button(
+            if (bgOn) "Matikan background mode" else "Nyalakan background mode",
+            primary = !bgOn
+        ) { toggleBackgroundAutoApprove() }, ui.lp(ui.match))
+        aaInner.addView(ui.spacer(14))
+        aaInner.addView(ui.divider())
+        aaInner.addView(ui.spacer(12))
+        aaInner.addView(ui.label("Klik terakhir", 14f, ui.text, true))
+        if (store.autoApproveLog.isEmpty()) {
+            aaInner.addView(ui.spacer(4))
+            aaInner.addView(ui.mutedLabel(
+                "Belum ada klik tercatat. Begitu auto-approve ngeklik kartu, catatannya muncul di sini " +
+                    "dan toast \uD83D\uDEE1 nongol pas kejadian.", 13f))
+        } else {
+            val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
+            for (entry in store.autoApproveLog.takeLast(10).reversed()) {
+                aaInner.addView(ui.spacer(8))
+                val lr = ui.row()
+                lr.addView(ui.colorTile("\uD83D\uDEE1", "#5856D6", 26, 12f, 8))
+                lr.addView(ui.label(
+                    "${entry.accountName} \u00B7 \u201C${entry.label}\u201D",
+                    13f, ui.text), ui.lp(0, weight = 1f, start = 8))
+                lr.addView(ui.mutedLabel(fmt.format(Date(entry.at)), 12f))
+                aaInner.addView(lr)
+            }
+        }
+        col.addView(ui.sectionCard("\uD83D\uDEE1", "#5856D6", "Auto-approve",
+            "Klik otomatis kartu Allow / Approve", aaInner))
+        col.addView(ui.spacer(16))
         col.addView(ui.mutedLabel(
             "Multi-Muse ${currentVersion ?: ""} · Android", 11f))
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
+    }
+
+    private fun toggleAutoApproveFromSettings(acc: MuseAccount) {
+        if (acc.autoApprove) {
+            acc.autoApprove = false
+            acc.autoApproveFull = false
+            store.saveAccounts()
+            webViews.applyAutoApprove(acc.id, false)
+            toast("Auto-approve mati untuk ${acc.name}.")
+        } else {
+            acc.autoApprove = true
+            acc.autoApproveFull = true
+            store.saveAccounts()
+            webViews.applyAutoApprove(acc.id, true, true)
+            toast("Auto-approve FULL untuk ${acc.name}.")
+        }
+        refreshAutoApproveWatch()
+        show(Screen.Settings)
     }
 
     private var wgDialogFromManage = false
@@ -2409,50 +2423,52 @@ class MainActivity : Activity() {
         val col = ui.column()
         col.addView(header("Kelola akun") { show(Screen.Dashboard) })
         col.addView(ui.spacer(6))
-        col.addView(ui.mutedLabel("Ganti nama, atur proxy, urutan, dan auto-approve per akun.", 12f))
-        col.addView(ui.spacer(12))
+        col.addView(ui.mutedLabel("${store.accounts.size} akun · proxy, VPN, auto-approve, urutan", 12f))
+        col.addView(ui.spacer(16))
 
         store.accounts.forEachIndexed { index, acc ->
             val inner = ui.column()
             val r = ui.row()
-            r.addView(ui.accountAvatar(acc, 36))
+            r.addView(ui.accountAvatar(acc, 44))
             val nameCol = ui.column()
-            nameCol.addView(ui.label(acc.name, 15f, ui.text, true))
-            val badgeRow = ui.row()
-            val proxy = acc.proxy
-            if (proxy != null) badgeRow.addView(ui.badge(proxy.badgeText, proxy.enabled))
-            else badgeRow.addView(ui.badge("Direct", false))
-            if (acc.autoApprove) badgeRow.addView(ui.badge("\uD83D\uDEE1 ${acc.autoApproveModeLabel}", true), ui.lp(ui.wrap, start = 6))
-            nameCol.addView(badgeRow)
-            r.addView(nameCol, ui.lp(0, weight = 1f, start = 10))
-            r.addView(ui.button("\u2191") { moveAccount(index, -1) }, ui.lp(ui.wrap, end = 6))
-            r.addView(ui.button("\u2193") { moveAccount(index, 1) }, ui.lp(ui.wrap))
-            inner.addView(r)
-            inner.addView(ui.spacer(10))
-            val acts = ui.row()
-            acts.addView(ui.button("Proxy") { show(Screen.Proxy(acc.id)) }, ui.lp(0, weight = 1f, end = 6))
-            acts.addView(ui.button(
-                if (acc.autoApprove) "\uD83D\uDEE1 ${acc.autoApproveModeLabel.uppercase()} \u2713 \u203A"
-                else "\uD83D\uDEE1 Mati \u203A",
-                primary = acc.autoApprove
-            ) { toggleAutoApprove(acc) }, ui.lp(0, weight = 1.4f, end = 6))
-            acts.addView(ui.button("Nama") { renameAccount(acc) }, ui.lp(0, weight = 1f))
-            inner.addView(acts)
-            // VPN toggle right in Manage (bal, 20 Dec): tap = pick a
-            // library config / turn off; state readable at a glance.
-            inner.addView(ui.spacer(8))
+            nameCol.addView(ui.label(acc.name, 16f, ui.text, true))
             val wgOn = acc.wgConfName != null
             val wgRunning = wgOn && WireGuardManager.isPortOpen(wgPortOf(acc))
-            inner.addView(ui.button(
+            val routeText = when {
+                wgRunning -> "VPN ${acc.wgCountry ?: "WireGuard"} · ${acc.wgTz ?: "aktif"}"
+                wgOn -> "VPN belum jalan"
+                acc.proxy?.enabled == true -> acc.proxy!!.badgeText
+                else -> "Direct"
+            }
+            nameCol.addView(ui.label(routeText, 12f,
+                if (wgRunning) 0xFF30D158.toInt() else ui.muted, wgRunning))
+            r.addView(nameCol, ui.lp(0, weight = 1f, start = 12))
+            r.addView(ui.iconBtn("\u2191") { moveAccount(index, -1) }, ui.lp(ui.wrap, end = 6))
+            r.addView(ui.iconBtn("\u2193") { moveAccount(index, 1) }, ui.lp(ui.wrap))
+            inner.addView(r)
+            inner.addView(ui.spacer(12))
+            inner.addView(ui.divider())
+            inner.addView(ui.spacer(12))
+            val acts = ui.row()
+            acts.addView(ui.actionChip("Proxy") { show(Screen.Proxy(acc.id)) },
+                ui.lp(0, weight = 1f, end = 6))
+            acts.addView(ui.actionChip(
+                if (acc.autoApprove) "\uD83D\uDEE1 FULL \u2713" else "\uD83D\uDEE1 Mati",
+                primary = acc.autoApprove
+            ) { toggleAutoApprove(acc) }, ui.lp(0, weight = 1f, end = 6))
+            acts.addView(ui.actionChip("Nama") { renameAccount(acc) },
+                ui.lp(0, weight = 1f, end = 6))
+            acts.addView(ui.actionChip(
                 when {
-                    wgRunning -> "\uD83C\uDF10 VPN ${acc.wgConfName} \u2713 \u203A"
-                    wgOn -> "\uD83C\uDF10 VPN ${acc.wgConfName} (belum jalan) \u203A"
-                    else -> "\uD83C\uDF10 VPN Mati \u203A"
+                    wgRunning -> "\uD83C\uDF10 ${acc.wgCountry ?: "VPN"} \u2713"
+                    wgOn -> "\uD83C\uDF10 VPN \u2026"
+                    else -> "\uD83C\uDF10 VPN"
                 },
                 primary = wgRunning
-            ) { wgDialogFromManage = true; wgAssignDialog(acc) }, ui.lp(ui.match))
+            ) { wgDialogFromManage = true; wgAssignDialog(acc) }, ui.lp(0, weight = 1f))
+            inner.addView(acts)
             col.addView(ui.compactCard(inner))
-            col.addView(ui.spacer(8))
+            col.addView(ui.spacer(10))
         }
         if (store.accounts.isEmpty()) col.addView(ui.mutedLabel("Belum ada akun."))
         val page = ui.column(col)
@@ -2527,38 +2543,60 @@ class MainActivity : Activity() {
 
         val col = ui.column()
         col.addView(header("Proxy \u2014 ${acc.name}") { show(Screen.Manage) })
-        col.addView(ui.spacer(14))
+        col.addView(ui.spacer(6))
+        col.addView(ui.mutedLabel("Rute koneksi akun ini. VPN dan proxy manual saling menggantikan.", 12f))
+        col.addView(ui.spacer(16))
 
         val enabledCheck = ui.check(
             "Pakai proxy untuk akun ini", existing?.enabled ?: false)
-        col.addView(enabledCheck)
-        col.addView(ui.spacer(12))
 
-        // WireGuard .conf (bal, 20 Dec): import a Proton/WireGuard
-        // config; the app runs a userspace tunnel per account and
-        // points this account's proxy at its local SOCKS5.
-        col.addView(ui.label("WireGuard (.conf)", 15f, ui.text, true))
-        col.addView(ui.spacer(6))
+        // ---- Status card: current route + on/off ----
+        val statusInner = ui.column()
+        val stRow = ui.row()
+        stRow.addView(ui.accountAvatar(acc, 40))
+        val stCol = ui.column()
+        stCol.addView(ui.label(acc.name, 16f, ui.text, true))
         val wgPort = wgPortOf(acc)
         val proxyPointsWg = acc.proxy?.let {
             it.enabled && it.type == ProxyType.SOCKS5 && it.host == "127.0.0.1" && it.port == wgPort
         } == true
-        val wgStatus = ui.mutedLabel(
+        val wgRunningNow = acc.wgConfName != null && WireGuardManager.isPortOpen(wgPort)
+        stCol.addView(ui.label(
+            when {
+                wgRunningNow -> "VPN ${acc.wgCountry ?: "WireGuard"} \u00B7 ${acc.wgTz ?: "aktif"}"
+                existing?.enabled == true -> existing.badgeText
+                else -> "Direct \u00B7 koneksi biasa"
+            }, 12f, if (wgRunningNow) 0xFF30D158.toInt() else ui.muted, wgRunningNow))
+        stRow.addView(stCol, ui.lp(0, weight = 1f, start = 12))
+        stRow.addView(ui.stateChip(
+            when { wgRunningNow -> "VPN \u2713"; existing?.enabled == true -> "PROXY"; else -> "DIRECT" },
+            wgRunningNow || existing?.enabled == true))
+        statusInner.addView(stRow)
+        statusInner.addView(ui.spacer(12))
+        statusInner.addView(ui.divider())
+        statusInner.addView(ui.spacer(8))
+        statusInner.addView(enabledCheck)
+        col.addView(ui.sectionCard("\uD83D\uDEE3", "#30D158", "Rute akun ini",
+            "Status koneksi yang sedang dipakai", statusInner))
+        col.addView(ui.spacer(16))
+
+        // ---- WireGuard card ----
+        val wgInner = ui.column()
+        wgInner.addView(ui.label(
             when {
                 acc.wgConfName == null -> "Belum ada file .conf untuk akun ini."
                 !proxyPointsWg ->
-                    "Config tersimpan: ${acc.wgConfName} \u00b7 proxy akun belum menunjuk ke VPN ini. Ketuk Nyalakan VPN untuk memasangnya."
-                WireGuardManager.isPortOpen(wgPort) ->
-                    "VPN aktif: ${acc.wgConfName} \u00b7 SOCKS5 127.0.0.1:$wgPort"
-                else -> "Config tersimpan: ${acc.wgConfName} \u00b7 VPN belum jalan."
-            }, 13f)
-        col.addView(wgStatus)
-        col.addView(ui.spacer(8))
-        col.addView(ui.button("Kelola di Pengaturan → WireGuard") {
+                    "Config tersimpan: ${acc.wgConfName} \u00B7 proxy akun belum menunjuk ke VPN ini. Ketuk Nyalakan VPN untuk memasangnya."
+                wgRunningNow ->
+                    "VPN aktif: ${acc.wgConfName} \u00B7 SOCKS5 127.0.0.1:$wgPort"
+                else -> "Config tersimpan: ${acc.wgConfName} \u00B7 VPN belum jalan."
+            }, 13f, ui.text))
+        wgInner.addView(ui.spacer(10))
+        wgInner.addView(ui.button("Kelola di Pengaturan \u2192 WireGuard") {
             show(Screen.Settings)
-        }, ui.lp(ui.match))
+        }, ui.lp(ui.match)))
         if (acc.wgConfName != null) {
-            col.addView(ui.spacer(8))
+            wgInner.addView(ui.spacer(8))
             val wgRow = ui.row()
             wgRow.addView(ui.button("Nyalakan VPN") {
                 // Nyalakan = use this VPN: point the account proxy at
@@ -2594,10 +2632,15 @@ class MainActivity : Activity() {
                     else "WireGuard dihapus untuk ${acc.name}.")
                 show(Screen.Proxy(acc.id))
             }, ui.lp(0, weight = 1f))
-            col.addView(wgRow)
+            wgInner.addView(wgRow)
         }
+
+        col.addView(ui.sectionCard("\uD83C\uDF10", "#64D2FF", "WireGuard (.conf)",
+            "Tunnel VPN khusus akun ini", wgInner))
         col.addView(ui.spacer(16))
 
+        // ---- Manual proxy card ----
+        val manInner = ui.column()
         val hostInput = ui.input("Host", existing?.host ?: "")
         val portInput = ui.input(
             "Port", existing?.let { it.port.toString() } ?: "")
@@ -2633,24 +2676,29 @@ class MainActivity : Activity() {
         }
         typeRow.addView(httpChip, ui.lp(0, weight = 1f, end = 8))
         typeRow.addView(socksChip, ui.lp(0, weight = 1f))
-        col.addView(typeRow)
-        col.addView(ui.spacer(12))
-
-        col.addView(hostInput); col.addView(ui.spacer(10))
-        col.addView(portInput); col.addView(ui.spacer(10))
-        col.addView(userInput); col.addView(ui.spacer(10))
-        col.addView(passInput)
+        manInner.addView(typeRow)
+        manInner.addView(ui.spacer(12))
+        val hpRow = ui.row()
+        hpRow.addView(hostInput, ui.lp(0, weight = 2f, end = 8))
+        hpRow.addView(portInput, ui.lp(0, weight = 1f))
+        manInner.addView(hpRow)
+        manInner.addView(ui.spacer(10))
+        manInner.addView(userInput)
+        manInner.addView(ui.spacer(10))
+        manInner.addView(passInput)
         if (existing?.hasPassword == true) {
-            col.addView(ui.spacer(6))
-            col.addView(ui.mutedLabel("Kosongkan password untuk tetap pakai yang tersimpan.", 12f))
+            manInner.addView(ui.spacer(6))
+            manInner.addView(ui.mutedLabel("Kosongkan password untuk tetap pakai yang tersimpan.", 12f))
         }
-        col.addView(ui.spacer(16))
-
-        val pasteInput = ui.input("Tempel alamat proxy")
-        col.addView(pasteInput)
-        col.addView(ui.spacer(8))
+        manInner.addView(ui.spacer(14))
+        manInner.addView(ui.divider())
+        manInner.addView(ui.spacer(12))
+        manInner.addView(ui.label("Isi cepat dari teks", 14f, ui.text, true))
+        manInner.addView(ui.spacer(8))
+        val pasteInput = ui.input("http://user:pass@host:port")
         val pasteRow = ui.row()
-        pasteRow.addView(ui.button("Isi dari teks") {
+        pasteRow.addView(pasteInput, ui.lp(0, weight = 1f, end = 8))
+        pasteRow.addView(ui.button("Isi") {
             val parsed = ProxyLogic.parse(pasteInput.text.toString())
             if (parsed == null) {
                 alert("Alamat tidak dikenali",
@@ -2675,7 +2723,10 @@ class MainActivity : Activity() {
                 else "Terisi. Tes koneksi, lalu Simpan.")
             }
         }, ui.lp(ui.match))
-        col.addView(pasteRow)
+
+        manInner.addView(pasteRow)
+        col.addView(ui.sectionCard("\uD83D\uDD27", "#FF9F0A", "Proxy manual",
+            "HTTP / SOCKS5 isi sendiri", manInner))
         col.addView(ui.spacer(16))
 
         val testLabel = ui.mutedLabel("", 14f)
@@ -2812,7 +2863,7 @@ class MainActivity : Activity() {
 
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
+        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(32))
         return ui.scroll(page)
     }
 

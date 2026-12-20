@@ -261,6 +261,66 @@ class Ui(val activity: Activity) {
         return frame
     }
 
+    /** Compact square icon button (reorder, header actions). */
+    fun iconBtn(glyph: String, primary: Boolean = false, sizeDp: Int = 40, onClick: () -> Unit): Button =
+        Button(activity).apply {
+            text = glyph; isAllCaps = false; textSize = 16f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            background = if (primary) rounded(accent, 14) else rounded(card, 14, line)
+            setTextColor(if (primary) Color.WHITE else this@Ui.text)
+            setPadding(0, 0, 0, 0)
+            minWidth = dp(sizeDp); minimumWidth = dp(sizeDp)
+            minHeight = dp(sizeDp); minimumHeight = dp(sizeDp)
+            pressFeedback(this)
+            setOnClickListener { onClick() }
+        }
+
+    /** Equal-width action pill for card action rows. */
+    fun actionChip(s: String, primary: Boolean = false, onClick: () -> Unit): Button =
+        Button(activity).apply {
+            text = s; isAllCaps = false; textSize = 13f; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            background = if (primary) rounded(accent, 21) else rounded(bg, 21, line)
+            setTextColor(if (primary) Color.WHITE else this@Ui.text)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            minHeight = dp(42); minimumHeight = dp(42)
+            pressFeedback(this)
+            setOnClickListener { onClick() }
+        }
+
+    /** Small state pill: green when on, muted when off. */
+    fun stateChip(s: String, on: Boolean): TextView = TextView(activity).apply {
+        text = s; textSize = 12f; maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setTextColor(if (on) Color.WHITE else muted)
+        background = rounded(if (on) accent else bg, 12, if (on) null else line)
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+    }
+
+    /** Hairline divider in the theme line colour. */
+    fun divider(): View = View(activity).apply {
+        setBackgroundColor(line)
+        layoutParams = LinearLayout.LayoutParams(match, dp(1))
+    }
+
+    /** Settings-style section card: icon tile + title + subtitle header. */
+    fun sectionCard(glyph: String, colorHex: String, title: String, subtitle: String,
+                    content: View, onClick: (() -> Unit)? = null): LinearLayout {
+        val inner = column()
+        val head = row()
+        head.addView(colorTile(glyph, colorHex, 38, 18f, 11))
+        val tc = column()
+        tc.addView(label(title, 16f, text, true))
+        tc.addView(mutedLabel(subtitle, 12f))
+        head.addView(tc, lp(0, weight = 1f, start = 12))
+        inner.addView(head)
+        inner.addView(spacer(12))
+        inner.addView(content)
+        return cardView(inner, onClick)
+    }
+
     /** Small capsule badge, like the iOS proxy badge on account cards. */
     fun badge(s: String, active: Boolean): TextView = TextView(activity).apply {
         text = s; textSize = 12f
