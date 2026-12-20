@@ -95,16 +95,25 @@ class AutoApproveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        try { store = AppStore(this) } catch (e: Exception) {
-            CrashLog.write(this, "service onCreate", e)
-            stopSelf()
-            return
-        }
+        // Channel only: the store parse waits until after
+        // startForeground (the 5s FGS deadline starts ticking at
+        // startForegroundService, before onCreate even runs).
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel(
                 CHANNEL_ID, "Auto-approve", NotificationManager.IMPORTANCE_LOW
             ).apply { description = "Keeps auto-approve running in the background" })
+        }
+    }
+
+    private fun ensureStore(): Boolean {
+        if (::store.isInitialized) return true
+        return try {
+            store = AppStore(this)
+            true
+        } catch (e: Exception) {
+            CrashLog.write(this, "service store init", e)
+            false
         }
     }
 
@@ -134,6 +143,13 @@ class AutoApproveService : Service() {
             CrashLog.write(this, "service early startForeground", e)
             getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_ENABLED, false).apply()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!ensureStore()) {
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_ENABLED, false).apply()
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (ignored: Exception) { }
             stopSelf()
             return START_NOT_STICKY
         }
