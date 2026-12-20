@@ -1102,14 +1102,11 @@ class MainActivity : Activity() {
             setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(12))
         }
         val pill = android.widget.FrameLayout(this).apply {
-            background = ui.rounded(ui.card, 28)
-            setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+            background = ui.brutal(ui.card, ui.ink, 4)
+            setPadding(ui.dp(6), ui.dp(6), ui.dp(10), ui.dp(10))
         }
         val indicator = View(this).apply {
-            background = android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(ui.heroStart, ui.heroEnd)
-            ).apply { cornerRadius = ui.dp(22).toFloat() }
+            background = ui.rounded(ui.cta, 0, ui.ink)
         }
         navIndicator = indicator
         pill.addView(indicator, android.widget.FrameLayout.LayoutParams(0, ui.dp(48)).apply {
@@ -1133,7 +1130,7 @@ class MainActivity : Activity() {
                 }
             }
             val g = ui.label(glyph, 16f, ui.muted)
-            val l = ui.label(label, 14f, ui.muted, true)
+            val l = ui.label(label.uppercase(), 13f, ui.muted, true).apply { letterSpacing = 0.08f }
             cell.addView(g)
             cell.addView(l, ui.lp(ui.wrap, start = 7))
             if (isGrup) {
@@ -1172,11 +1169,11 @@ class MainActivity : Activity() {
 
     private fun updateNav(grupActive: Boolean) {
         navGrupActive = grupActive
-        val white = android.graphics.Color.WHITE
-        navChatGlyph?.setTextColor(if (!grupActive) white else ui.muted)
-        navChatLabel?.setTextColor(if (!grupActive) white else ui.muted)
-        navGrupGlyph?.setTextColor(if (grupActive) white else ui.muted)
-        navGrupLabel?.setTextColor(if (grupActive) white else ui.muted)
+        val onInd = ui.onCta
+        navChatGlyph?.setTextColor(if (!grupActive) onInd else ui.muted)
+        navChatLabel?.setTextColor(if (!grupActive) onInd else ui.muted)
+        navGrupGlyph?.setTextColor(if (grupActive) onInd else ui.muted)
+        navGrupLabel?.setTextColor(if (grupActive) onInd else ui.muted)
         navGrupDot?.visibility = if (engine.runningGroupId != null) View.VISIBLE else View.GONE
         val ind = navIndicator ?: return
         if (navHalf <= 0) return
@@ -1437,8 +1434,8 @@ class MainActivity : Activity() {
             r.isClickable = true
             wgInner.addView(r)
         }
-        col.addView(ui.sectionCard("\uD83C\uDF10", "#64D2FF", "WireGuard — VPN per akun",
-            "Impor .conf sekali, pasang ke akun mana pun", wgInner))
+        col.addView(ui.sectionCard("\uD83C\uDF10", "#C0F7FE", "WireGuard — VPN per akun",
+            "Impor .conf sekali, pasang ke akun mana pun", wgInner, collapsible = true))
         col.addView(ui.spacer(16))
 
         // ---- Backup ----
@@ -1454,8 +1451,8 @@ class MainActivity : Activity() {
         bkInner.addView(ui.mutedLabel(
             "The backup file is unprotected — treat it like a password. It uses the same format as the Mac app, " +
                 "so you can move accounts between devices. Proxy settings and passwords are not included.", 12f))
-        col.addView(ui.sectionCard("⇪", "#007AFF", "Backup",
-            "Pindah akun antar-device tanpa login ulang", bkInner) { backupMenu() })
+        col.addView(ui.sectionCard("⇪", "#FFDC8B", "Backup",
+            "Pindah akun antar-device tanpa login ulang", bkInner, collapsible = true, startExpanded = false) { backupMenu() })
         col.addView(ui.spacer(16))
 
         // ---- Auto-approve ----
@@ -1519,10 +1516,10 @@ class MainActivity : Activity() {
                     "dan toast \uD83D\uDEE1 nongol pas kejadian.", 13f))
         } else {
             val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
-            for (entry in store.autoApproveLog.takeLast(10).reversed()) {
+            for (entry in store.autoApproveLog.takeLast(5).reversed()) {
                 aaInner.addView(ui.spacer(8))
                 val lr = ui.row()
-                lr.addView(ui.colorTile("\uD83D\uDEE1", "#5856D6", 26, 12f, 8))
+                lr.addView(ui.colorTile("\uD83D\uDEE1", "#FE90E8", 26, 12f, 0))
                 lr.addView(ui.label(
                     "${entry.accountName} \u00B7 \u201C${entry.label}\u201D",
                     13f, ui.text), ui.lp(0, weight = 1f, start = 8))
@@ -1530,8 +1527,8 @@ class MainActivity : Activity() {
                 aaInner.addView(lr)
             }
         }
-        col.addView(ui.sectionCard("\uD83D\uDEE1", "#5856D6", "Auto-approve",
-            "Klik otomatis kartu Allow / Approve", aaInner))
+        col.addView(ui.sectionCard("\uD83D\uDEE1", "#FE90E8", "Auto-approve",
+            "Klik otomatis kartu Allow / Approve", aaInner, collapsible = true, startExpanded = false))
         col.addView(ui.spacer(16))
         col.addView(ui.mutedLabel(
             "Multi-Muse ${currentVersion ?: ""} · Android", 11f))
@@ -2368,7 +2365,7 @@ class MainActivity : Activity() {
             show(Screen.Account(acc.id))
         }, ui.lp(ui.match))
 
-        col.addView(ui.sectionCard("\u2795", "#30D158", "Akun baru",
+        col.addView(ui.sectionCard("\u2795", "#99E885", "Akun baru",
             "Buat akun lalu login di dalamnya", newInner))
         col.addView(ui.spacer(16))
 
@@ -2399,7 +2396,7 @@ class MainActivity : Activity() {
         impInner.addView(ui.spacer(10))
         impInner.addView(ui.mutedLabel(
             "File bisa berupa plain backup Muse Switcher (semua akun, duplikat dilewati) atau cookies satu akun.", 12f))
-        col.addView(ui.sectionCard("\uD83C\uDF6A", "#FF9F0A", "Import cookies",
+        col.addView(ui.sectionCard("\uD83C\uDF6A", "#FFDC8B", "Import cookies",
             "Pindah sesi dari app lain tanpa login ulang", impInner))
         val page = ui.column(col)
         page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(32))
@@ -2590,7 +2587,7 @@ class MainActivity : Activity() {
         statusInner.addView(ui.divider())
         statusInner.addView(ui.spacer(8))
         statusInner.addView(enabledCheck)
-        col.addView(ui.sectionCard("\uD83D\uDEE3", "#30D158", "Rute akun ini",
+        col.addView(ui.sectionCard("\uD83D\uDEE3", "#99E885", "Rute akun ini",
             "Status koneksi yang sedang dipakai", statusInner))
         col.addView(ui.spacer(16))
 
@@ -2649,7 +2646,7 @@ class MainActivity : Activity() {
             wgInner.addView(wgRow)
         }
 
-        col.addView(ui.sectionCard("\uD83C\uDF10", "#64D2FF", "WireGuard (.conf)",
+        col.addView(ui.sectionCard("\uD83C\uDF10", "#C0F7FE", "WireGuard (.conf)",
             "Tunnel VPN khusus akun ini", wgInner))
         col.addView(ui.spacer(16))
 
@@ -2739,7 +2736,7 @@ class MainActivity : Activity() {
         }, ui.lp(ui.match))
 
         manInner.addView(pasteRow)
-        col.addView(ui.sectionCard("\uD83D\uDD27", "#FF9F0A", "Proxy manual",
+        col.addView(ui.sectionCard("\uD83D\uDD27", "#F7CB46", "Proxy manual",
             "HTTP / SOCKS5 isi sendiri", manInner))
         col.addView(ui.spacer(16))
 
@@ -3801,7 +3798,7 @@ class MainActivity : Activity() {
         }
         drawHops()
         modeInner.addView(hopRow)
-        col.addView(ui.sectionCard("\u2699", "#5856D6", "Mode kerja",
+        col.addView(ui.sectionCard("\u2699", "#FE90E8", "Mode kerja",
             "Nama grup + cara anggota bekerja", modeInner))
         col.addView(ui.spacer(16))
 
@@ -3827,7 +3824,7 @@ class MainActivity : Activity() {
             memberBoxes.add(Triple(acc, box, role))
         }
 
-        col.addView(ui.sectionCard("\uD83D\uDC65", "#007AFF", "Anggota",
+        col.addView(ui.sectionCard("\uD83D\uDC65", "#C0F7FE", "Anggota",
             "Akun yang ikut grup ini", membersInner))
         col.addView(ui.spacer(16))
 
@@ -3837,7 +3834,7 @@ class MainActivity : Activity() {
         val contextInput = ui.input("Hal yang perlu diketahui grup ini…", group.sharedContext,
             multiline = true, minLines = 4)
         ctxInner.addView(contextInput)
-        col.addView(ui.sectionCard("\uD83D\uDCDD", "#FF9F0A", "Konteks bersama",
+        col.addView(ui.sectionCard("\uD83D\uDCDD", "#FFDC8B", "Konteks bersama",
             "Bekal awal untuk semua anggota", ctxInner))
         col.addView(ui.spacer(16))
 
@@ -3872,7 +3869,7 @@ class MainActivity : Activity() {
             }
         })
 
-        col.addView(ui.sectionCard("\uD83E\uDDE0", "#64D2FF", "Skill grup",
+        col.addView(ui.sectionCard("\uD83E\uDDE0", "#99E885", "Skill grup",
             "Instruksi bersama tiap ronde", skillInner))
         col.addView(ui.spacer(16))
         col.addView(ui.button(if (existing == null) "Buat grup" else "Simpan", primary = true) {

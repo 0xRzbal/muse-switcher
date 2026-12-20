@@ -38,8 +38,8 @@ android {
         applicationId = "xyz.rzbal.museswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 117
-        versionName = "3.2"
+        versionCode = 118
+        versionName = "3.3"
         // rzbal fork: built-in relay proxy password (CI secret; empty in
         // public builds, where the relay presets simply stay unfilled).
         val relayPassword = System.getenv("RELAY_PROXY_PASSWORD") ?: ""
