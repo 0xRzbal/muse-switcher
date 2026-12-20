@@ -189,7 +189,7 @@ class Ui(val activity: Activity) {
     fun sectionLabel(s: String): TextView = TextView(activity).apply {
         text = s.uppercase(); textSize = 12f
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        setTextColor(text)
+        setTextColor(this@Ui.text)
         letterSpacing = 0.1f
     }
 
