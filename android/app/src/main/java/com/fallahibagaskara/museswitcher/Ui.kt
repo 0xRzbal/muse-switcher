@@ -186,6 +186,13 @@ class Ui(val activity: Activity) {
             setOnClickListener { onClick() }
         }
 
+    /** Restyle an existing pill button in place (no screen rebuild). */
+    fun restyleButton(btn: Button, s: String, primary: Boolean) {
+        btn.text = s
+        if (primary) { btn.background = rounded(accent, 24); btn.setTextColor(Color.WHITE) }
+        else { btn.background = rounded(card, 24, line); btn.setTextColor(text) }
+    }
+
     /** Soft press: tiny scale + fade, never a jump. */
     fun pressFeedback(v: View) {
         // Press animation only; must never swallow the click. Use the

@@ -1608,9 +1608,10 @@ class MainActivity : Activity() {
         aaInner.addView(ui.divider())
         aaInner.addView(ui.spacer(12))
         val bgOn = AutoApproveService.isEnabled(this)
+        val bgChip = ui.stateChip(if (bgOn) "ON" else "OFF", bgOn)
         aaInner.addView(ui.row().apply {
             addView(ui.label("\uD83C\uDF19 Background mode", 14f, ui.text, true), ui.lp(0, weight = 1f))
-            addView(ui.stateChip(if (bgOn) "ON" else "OFF", bgOn))
+            addView(bgChip)
         })
         aaInner.addView(ui.spacer(4))
         aaInner.addView(ui.mutedLabel(
@@ -1618,10 +1619,12 @@ class MainActivity : Activity() {
                 "makan baterai dikit). OFF = cuma jalan selagi app terbuka. " +
                 "Akun ber-proxy aktif dilewati di background mode.", 13f))
         aaInner.addView(ui.spacer(8))
-        aaInner.addView(ui.button(
+        val bgBtn = ui.button(
             if (bgOn) "Matikan background mode" else "Nyalakan background mode",
             primary = !bgOn
-        ) { toggleBackgroundAutoApprove() }, ui.lp(ui.match))
+        ) { }
+        bgBtn.setOnClickListener { toggleBackgroundAutoApprove(bgChip, bgBtn) }
+        aaInner.addView(bgBtn, ui.lp(ui.match))
         aaInner.addView(ui.spacer(14))
         aaInner.addView(ui.divider())
         aaInner.addView(ui.spacer(12))
@@ -2258,11 +2261,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun toggleBackgroundAutoApprove() {
+    private fun toggleBackgroundAutoApprove(
+        chip: android.widget.TextView,
+        btn: android.widget.Button
+    ) {
         if (AutoApproveService.isEnabled(this)) {
             AutoApproveService.stop(this)
             toast("Background auto-approve off.")
-            show(Screen.Dashboard)
+            ui.restyleStateChip(chip, "OFF", false)
+            ui.restyleButton(btn, "Nyalakan background mode", true)
             return
         }
         if (store.accounts.none { it.autoApprove }) {
@@ -2277,6 +2284,8 @@ class MainActivity : Activity() {
         }
         AutoApproveService.start(this)
         toast("Background auto-approve on. A persistent notification shows it is running.")
+        ui.restyleStateChip(chip, "ON", true)
+        ui.restyleButton(btn, "Matikan background mode", false)
         // Battery optimisation can still kill the service on some phones.
         val pm = getSystemService(PowerManager::class.java)
         if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
@@ -2296,7 +2305,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        show(Screen.Dashboard)
+        // Stay in Settings: chip + button already updated in place.
     }
 
     private fun refreshLiveQuota() {
