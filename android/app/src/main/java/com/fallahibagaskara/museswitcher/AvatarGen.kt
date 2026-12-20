@@ -88,7 +88,7 @@ object AvatarGen {
     /** Number of generated avatar images bundled in assets/avatars. */
     const val ASSET_COUNT = 48
 
-    private val assetCache = HashMap<Int, Bitmap>()
+    private val assetCache = java.util.concurrent.ConcurrentHashMap<Int, Bitmap>()
 
     /** Bundled generated avatar image by index (0 until ASSET_COUNT). */
     fun assetBitmap(context: android.content.Context, index: Int): Bitmap? {
@@ -103,7 +103,7 @@ object AvatarGen {
         } catch (e: Exception) { null }
     }
 
-    private val cache = HashMap<Long, Bitmap>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<Long, Bitmap>()
 
     fun bitmap(seed: Int, sizePx: Int): Bitmap {
         val key = seed.toLong() * 100000L + sizePx

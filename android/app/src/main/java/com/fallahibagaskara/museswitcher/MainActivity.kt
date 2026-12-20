@@ -1406,13 +1406,18 @@ class MainActivity : Activity() {
     private val wgLastAttempt = HashMap<String, Long>()
     /** Tunnel up/down cache for UI rendering; socket probes run on a
      *  background thread so screen builds never block on connect(). */
-    private val wgPortCache = HashMap<Int, Boolean>()
+    private val wgPortCache = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
+    private val wgPortCacheAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     private fun wgRunningCached(acc: MuseAccount): Boolean {
         if (acc.wgConfName == null) return false
         val port = wgPortOf(acc)
-        wgPortCache[port]?.let { return it }
-        refreshWgCache()
-        return false
+        val cached = wgPortCache[port]
+        // Re-probe in the background when the entry is stale, so a
+        // tunnel that came up (or died) after the first probe does
+        // not leave the chip stuck on an old answer.
+        if (cached == null ||
+            System.currentTimeMillis() - (wgPortCacheAt[port] ?: 0L) > 5000) refreshWgCache()
+        return cached ?: false
     }
     private var wgCacheRefreshing = false
     private fun refreshWgCache() {
@@ -1425,6 +1430,7 @@ class MainActivity : Activity() {
             for (p in ports) {
                 val open = WireGuardManager.isPortOpen(p)
                 if (wgPortCache[p] != open) { wgPortCache[p] = open; changed = true }
+                wgPortCacheAt[p] = System.currentTimeMillis()
             }
             wgCacheRefreshing = false
             if (changed) runOnUiThread {
@@ -1450,6 +1456,7 @@ class MainActivity : Activity() {
         Thread {
             val ok = WireGuardManager.start(this, acc.id, port)
             wgPortCache[port] = ok
+            wgPortCacheAt[port] = System.currentTimeMillis()
             wgStarting.remove(acc.id)
             if (ok) runOnUiThread {
                 if (screen == Screen.Settings) show(Screen.Settings)
