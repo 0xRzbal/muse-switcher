@@ -220,7 +220,7 @@ class MainActivity : Activity() {
         store = AppStore(this)
         ensureWgPorts()
         WireGuardManager.onExitGeo = { accId, tz, lat, lng, country ->
-            store.accounts().firstOrNull { it.id == accId }?.let { acc ->
+            store.accounts.firstOrNull { it.id == accId }?.let { acc ->
                 acc.wgTz = tz; acc.wgLat = lat; acc.wgLng = lng; acc.wgCountry = country
                 store.saveAccounts()
                 runOnUiThread { webViews.applyStandby(accId) }
