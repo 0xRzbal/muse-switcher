@@ -1624,28 +1624,6 @@ class MainActivity : Activity() {
         ) { }
         bgBtn.setOnClickListener { toggleBackgroundAutoApprove(bgChip, bgBtn) }
         aaInner.addView(bgBtn, ui.lp(ui.match))
-        aaInner.addView(ui.spacer(14))
-        aaInner.addView(ui.divider())
-        aaInner.addView(ui.spacer(12))
-        aaInner.addView(ui.label("Klik terakhir", 14f, ui.text, true))
-        if (store.autoApproveLog.isEmpty()) {
-            aaInner.addView(ui.spacer(4))
-            aaInner.addView(ui.mutedLabel(
-                "Belum ada klik tercatat. Begitu auto-approve ngeklik kartu, catatannya muncul di sini " +
-                    "dan toast \uD83D\uDEE1 nongol pas kejadian.", 13f))
-        } else {
-            val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
-            for (entry in store.autoApproveLog.takeLast(5).reversed()) {
-                aaInner.addView(ui.spacer(8))
-                val lr = ui.row()
-                lr.addView(ui.colorTile("\uD83D\uDEE1", "#5856D6", 26, 12f, 8))
-                lr.addView(ui.label(
-                    "${entry.accountName} \u00B7 \u201C${entry.label}\u201D",
-                    13f, ui.text), ui.lp(0, weight = 1f, start = 8))
-                lr.addView(ui.mutedLabel(fmt.format(Date(entry.at)), 12f))
-                aaInner.addView(lr)
-            }
-        }
         col.addView(ui.sectionCard("\uD83D\uDEE1", "#5856D6", "Auto-approve",
             "Klik otomatis kartu Allow / Approve", aaInner, collapsible = true, startExpanded = false))
         col.addView(ui.spacer(16))
