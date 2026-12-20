@@ -23,7 +23,10 @@ object CrashLog {
             e.printStackTrace(PrintWriter(sw))
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
                 .format(Date())
-            val entry = "[$stamp] $where\n$sw\n"
+            val ver = try {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            } catch (ignored: Exception) { "?" }
+            val entry = "[$stamp] v$ver $where\n$sw\n"
             val f = File(context.filesDir, FILE)
             val old = if (f.exists()) f.readText() else ""
             val merged = (entry + old).take(MAX_CHARS)
@@ -33,7 +36,20 @@ object CrashLog {
 
     fun read(context: Context): String = try {
         val f = File(context.filesDir, FILE)
-        if (f.exists()) f.readText() else ""
+        if (!f.exists()) {
+            ""
+        } else {
+            val text = f.readText()
+            // A crash recorded by an older app version is history,
+            // not news: drop it so Settings only shows fresh ones.
+            val ver = try {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            } catch (ignored: Exception) { null }
+            if (ver != null && !text.contains("] v$ver ")) {
+                f.delete()
+                ""
+            } else text
+        }
     } catch (e: Exception) { "" }
 
     fun clear(context: Context) {

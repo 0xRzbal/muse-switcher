@@ -166,7 +166,9 @@ class AutoApproveService : Service() {
             return START_NOT_STICKY
         }
         running = true
-        try { syncViews(accounts) } catch (e: Exception) { }
+        try { syncViews(accounts) } catch (e: Exception) {
+            CrashLog.write(this, "service syncViews", e)
+        }
         startTicking()
         return START_STICKY
     }
