@@ -2345,12 +2345,14 @@ class MainActivity : Activity() {
             setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
         }
         bar.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+        // Side buttons follow the middle chip's size (38dp tall), not
+        // the other way round - smaller sides, roomier header.
         bar.addView(ui.button("\u2039") { show(Screen.Dashboard) },
-            ui.lp(ui.dp(56), ui.dp(48), end = 10))
+            ui.lp(ui.dp(46), ui.dp(38), end = 10))
         val snap = store.quota[acc.id]
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) },
-            ui.lp(0, ui.dp(48), weight = 1f, end = 10))
+            ui.lp(0, ui.dp(38), weight = 1f, end = 10))
         bar.addView(ui.button("↻") {
             view.clearCache(false)
             view.reload()
@@ -2361,7 +2363,7 @@ class MainActivity : Activity() {
                 }
             }
             toast("Refresh ${acc.name}")
-        }, ui.lp(ui.dp(56), ui.dp(48)))
+        }, ui.lp(ui.dp(46), ui.dp(38)))
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
