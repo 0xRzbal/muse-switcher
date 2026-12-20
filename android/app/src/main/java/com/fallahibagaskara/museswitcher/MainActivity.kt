@@ -97,6 +97,7 @@ class MainActivity : Activity() {
     private var chipGroupId: String? = null
 
     private var pendingExport: String? = null
+    private var pendingWgAccountId: String? = null
     /** Where the proxy tutorial returns to (proxy form or add-account). */
     private var proxyTutorialReturn: Screen = Screen.Manage
     private var webFileCallback: ValueCallback<Array<Uri>>? = null
@@ -150,6 +151,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_IMPORT_FILE = 41
+        private const val REQ_WG_CONF = 44
         private const val REQ_EXPORT_FILE = 42
         private const val REQ_WEB_FILE = 43
     }
@@ -214,6 +216,15 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ui = Ui(this)
         store = AppStore(this)
+        // WireGuard tunnels for accounts that use them (bg, fail-closed:
+        // proxy points at the local SOCKS5 whether or not it is up yet).
+        Thread {
+            for (acc in store.accounts) {
+                if (acc.wgConfName != null && acc.proxy?.enabled == true) {
+                    WireGuardManager.start(this, acc.id)
+                }
+            }
+        }.start()
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             setContentView(blockingScreen())
@@ -2328,6 +2339,54 @@ class MainActivity : Activity() {
         col.addView(enabledCheck)
         col.addView(ui.spacer(12))
 
+        // WireGuard .conf (bal, 20 Dec): import a Proton/WireGuard
+        // config; the app runs a userspace tunnel per account and
+        // points this account's proxy at its local SOCKS5.
+        col.addView(ui.label("WireGuard (.conf)", 15f, ui.text, true))
+        col.addView(ui.spacer(6))
+        val wgPort = WireGuardManager.portFor(acc.id)
+        val wgStatus = ui.mutedLabel(
+            when {
+                acc.wgConfName == null -> "Belum ada file .conf untuk akun ini."
+                WireGuardManager.isRunning(acc.id) && WireGuardManager.isPortOpen(wgPort) ->
+                    "VPN aktif: ${acc.wgConfName} · SOCKS5 127.0.0.1:$wgPort"
+                else -> "Config tersimpan: ${acc.wgConfName} · VPN belum jalan."
+            }, 13f)
+        col.addView(wgStatus)
+        col.addView(ui.spacer(8))
+        col.addView(ui.button("Impor file .conf") {
+            pendingWgAccountId = acc.id
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            try { startActivityForResult(intent, REQ_WG_CONF) }
+            catch (e: Exception) { toast("Pemilih file tidak tersedia.") }
+        }, ui.lp(ui.match))
+        if (acc.wgConfName != null) {
+            col.addView(ui.spacer(8))
+            val wgRow = ui.row()
+            wgRow.addView(ui.button("Nyalakan VPN") {
+                Thread {
+                    val ok = WireGuardManager.start(this, acc.id)
+                    runOnUiThread {
+                        toast(if (ok) "VPN ${acc.name} aktif (127.0.0.1:$wgPort)."
+                        else "VPN gagal jalan. ${WireGuardManager.logTail(this, acc.id)}")
+                        show(Screen.Proxy(acc.id))
+                    }
+                }.start()
+            }, ui.lp(0, weight = 1f, end = 8))
+            wgRow.addView(ui.button("Hapus .conf") {
+                WireGuardManager.remove(this, acc.id)
+                acc.wgConfName = null
+                store.saveAccounts()
+                toast("WireGuard dihapus untuk ${acc.name}.")
+                show(Screen.Proxy(acc.id))
+            }, ui.lp(0, weight = 1f))
+            col.addView(wgRow)
+        }
+        col.addView(ui.spacer(16))
+
         val hostInput = ui.input("Host", existing?.host ?: "")
         val portInput = ui.input(
             "Port", existing?.let { it.port.toString() } ?: "")
@@ -2698,6 +2757,33 @@ class MainActivity : Activity() {
                     contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                 } catch (e: Exception) { null }
                 if (text.isNullOrEmpty()) toast("That file could not be read.") else handleImportedText(text)
+            }
+            REQ_WG_CONF -> {
+                val uri = data?.data ?: return
+                if (resultCode != RESULT_OK) return
+                val accId = pendingWgAccountId ?: return
+                pendingWgAccountId = null
+                val acc = store.account(accId) ?: return
+                val text = try {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                } catch (e: Exception) { null }
+                if (text.isNullOrEmpty()) { toast("File .conf tidak bisa dibaca."); return }
+                val err = WireGuardManager.saveConf(this, accId, text)
+                if (err != null) { alert("Config ditolak", err); return }
+                acc.wgConfName = uri.lastPathSegment ?: "wireguard.conf"
+                val port = WireGuardManager.portFor(accId)
+                acc.proxy = AccountProxySettings(
+                    enabled = true, type = ProxyType.SOCKS5,
+                    host = "127.0.0.1", port = port, username = null)
+                store.saveAccounts()
+                Thread {
+                    val ok = WireGuardManager.start(this, accId)
+                    runOnUiThread {
+                        toast(if (ok) "VPN ${acc.name} aktif. Proxy akun ini: SOCKS5 127.0.0.1:$port."
+                        else "Config tersimpan, tapi VPN belum jalan. ${WireGuardManager.logTail(this, accId)}")
+                        show(Screen.Proxy(accId))
+                    }
+                }.start()
             }
             REQ_EXPORT_FILE -> {
                 val uri = data?.data; val text = pendingExport

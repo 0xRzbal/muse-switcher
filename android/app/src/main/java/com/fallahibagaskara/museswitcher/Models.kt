@@ -114,7 +114,9 @@ data class MuseAccount(
     var autoApprove: Boolean = false,
     var autoApproveFull: Boolean = false,
     /** rzbal fork: agent avatar image URL scraped from muse.ai. */
-    var avatarUrl: String? = null
+    var avatarUrl: String? = null,
+    /** rzbal fork: WireGuard .conf imported for this account (name only; file lives in filesDir/wg). */
+    var wgConfName: String? = null
 ) {
     /** Badge wording for the account card. */
     val autoApproveModeLabel: String
@@ -132,6 +134,7 @@ data class MuseAccount(
         o.put("autoApprove", autoApprove)
         o.put("autoApproveFull", autoApproveFull)
         avatarUrl?.let { o.put("avatarUrl", it) }
+        wgConfName?.let { o.put("wgConfName", it) }
         return o
     }
 
@@ -156,7 +159,8 @@ data class MuseAccount(
                 autoApprove = o.optBoolean("autoApprove", false),
                 // Absent in older accounts.json: ON meant Filtered.
                 autoApproveFull = o.optBoolean("autoApproveFull", false),
-                avatarUrl = o.optString("avatarUrl").ifEmpty { null }
+                avatarUrl = o.optString("avatarUrl").ifEmpty { null },
+                wgConfName = o.optString("wgConfName").ifEmpty { null }
             )
         }
     }
