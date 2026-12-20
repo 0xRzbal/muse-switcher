@@ -72,7 +72,7 @@ object WireGuardManager {
             pb.redirectOutput(File(context.filesDir, "wg/$accountId.log"))
             val proc = pb.start()
             processes[accountId] = proc
-            val deadline = System.currentTimeMillis() + 8000
+            val deadline = System.currentTimeMillis() + 15000
             while (System.currentTimeMillis() < deadline) {
                 if (isPortOpen(port)) return true
                 if (!isRunning(accountId)) return false
@@ -94,6 +94,60 @@ object WireGuardManager {
         stop(accountId)
         confFile(context, accountId).delete()
         File(File(context.filesDir, "wg"), "$accountId.wireproxy.conf").delete()
+    }
+
+    // ---- Config library (Settings-managed, bal 20 Dec): import once,
+    // assign to any account without re-uploading. ----
+    fun libDir(context: Context): File =
+        File(File(context.filesDir, "wg"), "lib").apply { mkdirs() }
+
+    fun listLib(context: Context): List<String> =
+        (libDir(context).listFiles { f -> f.name.endsWith(".conf") } ?: emptyArray())
+            .map { it.name.removeSuffix(".conf") }.sorted()
+
+    fun saveToLib(context: Context, name: String, raw: String): String? {
+        val clean = name.removeSuffix(".conf").replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifEmpty { "wireguard" }
+        val err = validate(raw) ?: return null.also {
+            File(libDir(context), "$clean.conf").writeText(raw.trim())
+        }
+        return err
+    }
+
+    fun validate(raw: String): String? {
+        val text = raw.trim()
+        if (!text.contains("[Interface]") || !text.contains("[Peer]")) {
+            return "File bukan config WireGuard (tidak ada [Interface]/[Peer])."
+        }
+        if (!Regex("(?m)^\\s*PrivateKey\\s*=").containsMatchIn(text)) {
+            return "Config tidak punya PrivateKey."
+        }
+        if (!Regex("(?m)^\\s*Endpoint\\s*=").containsMatchIn(text)) {
+            return "Config tidak punya Endpoint."
+        }
+        return null
+    }
+
+    fun deleteLib(context: Context, name: String) {
+        File(libDir(context), "$name.conf").delete()
+    }
+
+    /** Copy a library config onto an account (its tunnel reads this copy). */
+    fun assignLib(context: Context, accountId: String, libName: String): Boolean {
+        val src = File(libDir(context), "$libName.conf")
+        if (!src.exists()) return false
+        confFile(context, accountId).writeText(src.readText())
+        return true
+    }
+
+    /** One-time: lift a per-account conf into the library. */
+    fun liftToLib(context: Context, accountId: String, name: String) {
+        val src = confFile(context, accountId)
+        if (!src.exists()) return
+        val clean = name.removeSuffix(".conf").replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifEmpty { "wireguard" }
+        val dst = File(libDir(context), "$clean.conf")
+        if (!dst.exists()) dst.writeText(src.readText())
     }
 
     fun logTail(context: Context, accountId: String): String {

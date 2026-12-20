@@ -152,6 +152,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_IMPORT_FILE = 41
         private const val REQ_WG_CONF = 44
+        private const val REQ_WG_LIB = 45
         private const val REQ_EXPORT_FILE = 42
         private const val REQ_WEB_FILE = 43
     }
@@ -1416,6 +1417,62 @@ class MainActivity : Activity() {
         // Backup, then Auto-approve last: both static full-width.
         // (With no accounts, Group Chats already added the 24dp gap.)
 
+        // ---- WireGuard library (bal, 20 Dec): import once in
+        // Settings, assign to accounts without re-uploading. ----
+        for (acc in store.accounts) {
+            acc.wgConfName?.let { WireGuardManager.liftToLib(this, acc.id, it) }
+        }
+        val wgInner = ui.column()
+        wgInner.addView(ui.label("WireGuard — VPN per akun", 17f, ui.text, true))
+        wgInner.addView(ui.spacer(6))
+        wgInner.addView(ui.mutedLabel(
+            "Impor file .conf sekali di sini, lalu pasang ke akun mana pun. " +
+                "Tiap akun jalan dengan tunnel-nya sendiri.", 13f))
+        wgInner.addView(ui.spacer(10))
+        wgInner.addView(ui.button("Impor file .conf") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                setType("*/*")
+            }
+            try { startActivityForResult(intent, REQ_WG_LIB) }
+            catch (e: Exception) { toast("Pemilih file tidak tersedia.") }
+        }, ui.lp(ui.match))
+        val libNames = WireGuardManager.listLib(this)
+        if (libNames.isEmpty()) {
+            wgInner.addView(ui.spacer(8))
+            wgInner.addView(ui.mutedLabel("Belum ada config. Impor file .conf dari Proton/WireGuard.", 13f))
+        }
+        for (name in libNames) {
+            wgInner.addView(ui.spacer(8))
+            val r = ui.row()
+            r.addView(ui.label(name, 14f, ui.text, true), ui.lp(0, weight = 1f))
+            r.addView(ui.textButton("Hapus") {
+                WireGuardManager.deleteLib(this, name)
+                toast("Config $name dihapus dari library.")
+                show(Screen.Settings)
+            })
+            wgInner.addView(r)
+        }
+        wgInner.addView(ui.spacer(14))
+        wgInner.addView(ui.label("Pasang ke akun", 14f, ui.text, true))
+        for (acc in store.accounts) {
+            wgInner.addView(ui.spacer(8))
+            val r = ui.row()
+            r.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f))
+            val cur = acc.wgConfName
+            val running = cur != null && WireGuardManager.isRunning(acc.id) &&
+                WireGuardManager.isPortOpen(WireGuardManager.portFor(acc.id))
+            r.addView(ui.badge(
+                when { cur == null -> "Tidak pakai"; running -> "$cur ✓"; else -> cur },
+                cur != null))
+            r.setOnClickListener { wgAssignDialog(acc) }
+            r.isClickable = true
+            wgInner.addView(r)
+        }
+        col.addView(ui.sectionLabel("WireGuard"))
+        col.addView(ui.spacer(8))
+        col.addView(ui.cardView(wgInner))
+        col.addView(ui.spacer(24))
         col.addView(ui.sectionLabel("Backup"))
         col.addView(ui.spacer(8))
         col.addView(ui.cardView(backupInner) { backupMenu() })
@@ -1429,6 +1486,58 @@ class MainActivity : Activity() {
         val page = ui.column(col)
         page.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(32))
         return ui.scroll(page)
+    }
+
+    private fun wgAssignDialog(acc: MuseAccount) {
+        val names = WireGuardManager.listLib(this)
+        val body = ui.column()
+        body.addView(ui.label("WireGuard — ${acc.name}", 18f, ui.text, true))
+        body.addView(ui.spacer(6))
+        body.addView(ui.mutedLabel(
+            if (acc.wgConfName == null) "Akun ini belum pakai VPN."
+            else "Sekarang: ${acc.wgConfName}", 13f))
+        body.addView(ui.spacer(12))
+        lateinit var dialog: AlertDialog
+        if (names.isEmpty()) {
+            body.addView(ui.mutedLabel("Library kosong — impor file .conf dulu di atas.", 13f))
+        }
+        for (name in names) {
+            body.addView(ui.button(if (acc.wgConfName == name) "$name ✓" else name) {
+                dialog.dismiss()
+                if (WireGuardManager.assignLib(this, acc.id, name)) {
+                    acc.wgConfName = name
+                    val port = WireGuardManager.portFor(acc.id)
+                    acc.proxy = AccountProxySettings(
+                        enabled = true, type = ProxyType.SOCKS5,
+                        host = "127.0.0.1", port = port, username = null)
+                    store.saveAccounts()
+                    Thread {
+                        val ok = WireGuardManager.start(this, acc.id)
+                        runOnUiThread {
+                            toast(if (ok) "VPN ${acc.name} aktif ($name)."
+                            else "VPN ${acc.name} belum jalan. ${WireGuardManager.logTail(this, acc.id)}")
+                            show(Screen.Settings)
+                        }
+                    }.start()
+                }
+            }, ui.lp(ui.match))
+            body.addView(ui.spacer(8))
+        }
+        if (acc.wgConfName != null) {
+            body.addView(ui.button("Tidak pakai VPN", dangerBtn = true) {
+                dialog.dismiss()
+                WireGuardManager.remove(this, acc.id)
+                acc.wgConfName = null
+                acc.proxy = acc.proxy?.copy(enabled = false)
+                store.saveAccounts()
+                toast("VPN dimatikan untuk ${acc.name}.")
+                show(Screen.Settings)
+            }, ui.lp(ui.match))
+            body.addView(ui.spacer(8))
+        }
+        body.addView(ui.button("Batal") { dialog.dismiss() }, ui.lp(ui.match))
+        dialog = AlertDialog.Builder(this).setView(ui.scroll(body)).create()
+        dialog.show()
     }
 
     // ---- Update check banner, download, install (UpdateCheck.kt) ----
@@ -2357,14 +2466,8 @@ class MainActivity : Activity() {
             }, 13f)
         col.addView(wgStatus)
         col.addView(ui.spacer(8))
-        col.addView(ui.button("Impor file .conf") {
-            pendingWgAccountId = acc.id
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                setType("*/*")
-            }
-            try { startActivityForResult(intent, REQ_WG_CONF) }
-            catch (e: Exception) { toast("Pemilih file tidak tersedia.") }
+        col.addView(ui.button("Kelola di Pengaturan → WireGuard") {
+            show(Screen.Settings)
         }, ui.lp(ui.match))
         if (acc.wgConfName != null) {
             col.addView(ui.spacer(8))
@@ -2760,6 +2863,25 @@ class MainActivity : Activity() {
                     contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                 } catch (e: Exception) { null }
                 if (text.isNullOrEmpty()) toast("That file could not be read.") else handleImportedText(text)
+            }
+            REQ_WG_LIB -> {
+                val uri = data?.data ?: return
+                if (resultCode != RESULT_OK) return
+                val text = try {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                } catch (e: Exception) { null }
+                if (text.isNullOrEmpty()) { toast("File .conf tidak bisa dibaca."); return }
+                var displayName = uri.lastPathSegment ?: "wireguard.conf"
+                try {
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && c.moveToFirst()) displayName = c.getString(idx) ?: displayName
+                    }
+                } catch (e: Exception) { }
+                val err = WireGuardManager.saveToLib(this, displayName, text)
+                if (err != null) { alert("Config ditolak", err); return }
+                toast("Config masuk library. Pasang ke akun di bawah.")
+                show(Screen.Settings)
             }
             REQ_WG_CONF -> {
                 val uri = data?.data ?: return
