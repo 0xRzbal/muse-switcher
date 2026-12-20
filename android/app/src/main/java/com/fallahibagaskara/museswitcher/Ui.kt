@@ -313,6 +313,28 @@ class Ui(val activity: Activity) {
             setOnClickListener { onClick() }
         }
 
+    /** Restyle an existing state pill in place (no screen rebuild). */
+    fun restyleStateChip(chip: TextView, s: String, on: Boolean) {
+        chip.text = s
+        chip.setTextColor(if (on) Color.WHITE else muted)
+        chip.background = rounded(if (on) accent else bg, 12, if (on) null else line)
+        chip.animate().cancel()
+        chip.scaleX = 0.9f; chip.scaleY = 0.9f
+        chip.animate().scaleX(1f).scaleY(1f).setDuration(140)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+
+    /** Restyle an existing action pill in place (no screen rebuild). */
+    fun restyleActionChip(chip: Button, s: String, primary: Boolean) {
+        chip.text = s
+        chip.background = if (primary) rounded(accent, 21) else rounded(bg, 21, line)
+        chip.setTextColor(if (primary) Color.WHITE else text)
+        chip.animate().cancel()
+        chip.scaleX = 0.94f; chip.scaleY = 0.94f
+        chip.animate().scaleX(1f).scaleY(1f).setDuration(140)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+
     /** Small state pill: green when on, muted when off. */
     fun stateChip(s: String, on: Boolean): TextView = TextView(activity).apply {
         text = s; textSize = 12f; maxLines = 1

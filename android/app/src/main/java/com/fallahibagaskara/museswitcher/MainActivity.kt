@@ -1571,13 +1571,14 @@ class MainActivity : Activity() {
         // ---- Auto-approve ----
         val aaInner = ui.column()
         val aaOnCount = store.accounts.count { it.autoApprove }
+        val aaSummaryLabel = ui.label(
+            if (aaOnCount > 0) "$aaOnCount dari ${store.accounts.size} akun aktif"
+            else "Belum ada akun yang aktif",
+            14f, if (aaOnCount > 0) 0xFF30D158.toInt() else ui.muted, true)
+        val aaSummaryChip = ui.stateChip(if (aaOnCount > 0) "AKTIF" else "MATI", aaOnCount > 0)
         aaInner.addView(ui.row().apply {
-            addView(ui.label(
-                if (aaOnCount > 0) "$aaOnCount dari ${store.accounts.size} akun aktif"
-                else "Belum ada akun yang aktif",
-                14f, if (aaOnCount > 0) 0xFF30D158.toInt() else ui.muted, true),
-                ui.lp(0, weight = 1f))
-            addView(ui.stateChip(if (aaOnCount > 0) "AKTIF" else "MATI", aaOnCount > 0))
+            addView(aaSummaryLabel, ui.lp(0, weight = 1f))
+            addView(aaSummaryChip)
         })
         aaInner.addView(ui.spacer(8))
         aaInner.addView(ui.mutedLabel(
@@ -1594,9 +1595,12 @@ class MainActivity : Activity() {
             val row = ui.row()
             row.addView(ui.accountAvatar(acc, 30))
             row.addView(ui.label(acc.name, 14f, ui.text), ui.lp(0, weight = 1f, start = 10))
-            row.addView(ui.stateChip(
-                if (acc.autoApprove) "FULL \u2713" else "Mati", acc.autoApprove))
-            row.setOnClickListener { toggleAutoApproveFromSettings(acc) }
+            val aaChip = ui.stateChip(
+                if (acc.autoApprove) "FULL \u2713" else "Mati", acc.autoApprove)
+            row.addView(aaChip)
+            row.setOnClickListener {
+                toggleAutoApproveFromSettings(acc, aaChip, aaSummaryLabel, aaSummaryChip)
+            }
             row.isClickable = true
             aaInner.addView(row)
         }
@@ -1667,7 +1671,12 @@ class MainActivity : Activity() {
         return ui.scroll(page)
     }
 
-    private fun toggleAutoApproveFromSettings(acc: MuseAccount) {
+    private fun toggleAutoApproveFromSettings(
+        acc: MuseAccount,
+        chip: android.widget.TextView,
+        summaryLabel: android.widget.TextView,
+        summaryChip: android.widget.TextView
+    ) {
         if (acc.autoApprove) {
             acc.autoApprove = false
             acc.autoApproveFull = false
@@ -1682,7 +1691,14 @@ class MainActivity : Activity() {
             toast("Auto-approve FULL untuk ${acc.name}.")
         }
         refreshAutoApproveWatch()
-        show(Screen.Settings)
+        // In place: flip the chip + summary without rebuilding the
+        // screen (a rebuild flickers and reads as a glitch).
+        ui.restyleStateChip(chip, if (acc.autoApprove) "FULL \u2713" else "Mati", acc.autoApprove)
+        val onCount = store.accounts.count { it.autoApprove }
+        summaryLabel.text = if (onCount > 0) "$onCount dari ${store.accounts.size} akun aktif"
+            else "Belum ada akun yang aktif"
+        summaryLabel.setTextColor(if (onCount > 0) 0xFF30D158.toInt() else ui.muted)
+        ui.restyleStateChip(summaryChip, if (onCount > 0) "AKTIF" else "MATI", onCount > 0)
     }
 
     private var wgDialogFromManage = false
@@ -2593,10 +2609,12 @@ class MainActivity : Activity() {
             val acts = ui.row()
             acts.addView(ui.actionChip("Proxy") { show(Screen.Proxy(acc.id)) },
                 ui.lp(0, weight = 1f, end = 6))
-            acts.addView(ui.actionChip(
+            val aaBtn = ui.actionChip(
                 if (acc.autoApprove) "\uD83D\uDEE1 FULL \u2713" else "\uD83D\uDEE1 Mati",
                 primary = acc.autoApprove
-            ) { toggleAutoApprove(acc) }, ui.lp(0, weight = 1f, end = 6))
+            ) { }
+            aaBtn.setOnClickListener { toggleAutoApprove(acc, aaBtn) }
+            acts.addView(aaBtn, ui.lp(0, weight = 1f, end = 6))
             acts.addView(ui.actionChip("Nama") { renameAccount(acc) },
                 ui.lp(0, weight = 1f, end = 6))
             acts.addView(ui.actionChip(
@@ -2619,7 +2637,7 @@ class MainActivity : Activity() {
 
     // One-tap toggle (bal, 14 Dec 23:16): tap = Full on, tap again =
     // off. No Filtered/Full chooser dialog anymore.
-    private fun toggleAutoApprove(acc: MuseAccount) {
+    private fun toggleAutoApprove(acc: MuseAccount, chip: android.widget.Button) {
         if (acc.autoApprove) {
             acc.autoApprove = false
             acc.autoApproveFull = false
@@ -2634,7 +2652,9 @@ class MainActivity : Activity() {
             toast("Auto-approve FULL untuk ${acc.name}.")
         }
         refreshAutoApproveWatch()
-        show(Screen.Manage)
+        ui.restyleActionChip(chip,
+            if (acc.autoApprove) "\uD83D\uDEE1 FULL \u2713" else "\uD83D\uDEE1 Mati",
+            acc.autoApprove)
     }
     private fun moveAccount(index: Int, delta: Int) {
         val target = index + delta
