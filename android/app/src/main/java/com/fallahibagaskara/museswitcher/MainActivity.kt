@@ -1017,10 +1017,19 @@ class MainActivity : Activity() {
         if (changed) store.saveAccounts()
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private fun styleDialog(d: AlertDialog): AlertDialog {
         d.window?.setBackgroundDrawable(ui.rounded(ui.card, 24, ui.line))
+        d.window?.setDimAmount(0.6f)
+        val w = (resources.displayMetrics.widthPixels * 0.92f).toInt()
+        d.window?.setLayout(w, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        d.setOnShowListener {
+            val decor = d.window?.decorView ?: return@setOnShowListener
+            decor.alpha = 0f; decor.scaleX = 0.96f; decor.scaleY = 0.96f
+            decor.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160)
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        }
         return d
     }
 
@@ -1766,8 +1775,10 @@ class MainActivity : Activity() {
             body.addView(ui.spacer(8))
         }
         body.addView(ui.button("Batal") { dialog.dismiss() }, ui.lp(ui.match))
-        dialog = AlertDialog.Builder(this).setView(ui.scroll(body)).create()
-        dialog.show()
+        val pad = ui.column(body)
+        pad.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(16))
+        dialog = AlertDialog.Builder(this).setView(ui.scroll(pad)).create()
+        styleDialog(dialog).show()
     }
 
     // ---- Update check banner, download, install (UpdateCheck.kt) ----
@@ -2322,10 +2333,17 @@ class MainActivity : Activity() {
         // Draining the auto-approve log is local-only, so it still
         // runs for every live account, skipped or not.
         var skipped = 0
+        var slot = 0
         for (id in live) {
             webViews.drainAutoApproveLog(id)
             if (webViews.proxyRouteReady(id)) {
-                webViews.existing(id)?.let { webViews.quota.refresh(id, it, force = true) }
+                val view = webViews.existing(id)
+                if (view != null) {
+                    val delay = slot * 200L
+                    slot++
+                    if (delay == 0L) webViews.quota.refresh(id, view, force = true)
+                    else uiLayer.postDelayed({ webViews.quota.refresh(id, view, force = true) }, delay)
+                }
             } else skipped++
         }
         if (skipped > 0) {
@@ -2433,8 +2451,7 @@ class MainActivity : Activity() {
         pad.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(14))
         scroll.addView(pad)
         dialog = AlertDialog.Builder(this).setView(scroll).create()
-        dialog.window?.setBackgroundDrawable(ui.rounded(ui.bg, 20))
-        dialog.show()
+        styleDialog(dialog).show()
     }
 
     // ---- Add account ----
@@ -2679,7 +2696,7 @@ class MainActivity : Activity() {
         val email = ui.input("Email (optional)", acc.email ?: "")
         val box = ui.column(input, ui.spacer(10), email)
         box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
-        AlertDialog.Builder(this).setTitle("Rename account").setView(box)
+        styleDialog(AlertDialog.Builder(this).setTitle("Rename account").setView(box)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 val n = input.text.toString().trim()
@@ -2689,7 +2706,7 @@ class MainActivity : Activity() {
                     store.saveAccounts()
                 }
                 show(Screen.Manage)
-            }.show()
+            }.create()).show()
     }
 
     private fun deleteAccounts(ids: Set<String>) {
@@ -3040,17 +3057,17 @@ class MainActivity : Activity() {
     // ---- Backup / files ----
 
     private fun backupMenu() {
-        AlertDialog.Builder(this).setTitle("Plain cookies backup (JSON)")
+        styleDialog(AlertDialog.Builder(this).setTitle("Plain cookies backup (JSON)")
             .setMessage("The same format as the Mac and iOS apps. Treat the file like a password: whoever holds it is logged in. Proxy settings and passwords are not included.")
             .setPositiveButton("Export all") { _, _ -> exportBackup() }
             .setNeutralButton("Full backup…") { _, _ ->
-                AlertDialog.Builder(this).setTitle("Full backup (accounts + groups)")
+                styleDialog(AlertDialog.Builder(this).setTitle("Full backup (accounts + groups)")
                     .setMessage("Exports accounts (with cookies + proxy settings, no proxy passwords) and all groups with their messages. Import adds what is missing; existing accounts/groups are kept. Treat the file like a password.")
                     .setPositiveButton("Export full") { _, _ -> exportFullBackup() }
                     .setNeutralButton("Import file…") { _, _ -> pickImportFile() }
-                    .setNegativeButton("Cancel", null).show()
+                    .setNegativeButton("Cancel", null).create()).show()
             }
-            .setNegativeButton("Cancel", null).show()
+            .setNegativeButton("Cancel", null).create()).show()
     }
 
     private fun exportFullBackup() {
@@ -3153,7 +3170,7 @@ class MainActivity : Activity() {
         val input = ui.input("Account name")
         val box = ui.column(input)
         box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
-        AlertDialog.Builder(this).setTitle("Name this account")
+        styleDialog(AlertDialog.Builder(this).setTitle("Name this account")
             .setMessage("${cookies.size} cookies found in the file.")
             .setView(box)
             .setNegativeButton("Cancel", null)
@@ -3162,7 +3179,7 @@ class MainActivity : Activity() {
                 if (n.isEmpty() || store.accounts.any { it.name.equals(n, true) }) {
                     toast("That name is empty or already used.")
                 } else createImportedAccount(n, null, cookies)
-            }.show()
+            }.create()).show()
     }
 
     private fun openWebFileChooser(
@@ -3855,7 +3872,7 @@ class MainActivity : Activity() {
         if (!m.isUser && m.status in listOf(
                 GroupChatStatus.FAILED, GroupChatStatus.NEEDS_LOGIN, GroupChatStatus.TIMED_OUT)
         ) options.add("Retry")
-        AlertDialog.Builder(this).setTitle(m.senderName.ifEmpty { "Message" })
+        styleDialog(AlertDialog.Builder(this).setTitle(m.senderName.ifEmpty { "Message" })
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
                     "Copy text" -> {
@@ -3866,7 +3883,7 @@ class MainActivity : Activity() {
                     "Continue in account" -> m.accountId?.let { show(Screen.Account(it)) }
                     "Retry" -> engine.retry(groupId, m.id)?.let { alert("Not retried", it) }
                 }
-            }.show()
+            }.create()).show()
     }
 
     private fun mentionPicker(groupId: String) {
@@ -3911,8 +3928,7 @@ class MainActivity : Activity() {
         pad.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(14))
         scroll.addView(pad)
         dialog = AlertDialog.Builder(this).setView(scroll).create()
-        dialog.window?.setBackgroundDrawable(ui.rounded(ui.bg, 20))
-        dialog.show()
+        styleDialog(dialog).show()
     }
 
     // ---- Group settings: members, roles, context, skills, mode ----
@@ -4092,13 +4108,13 @@ class MainActivity : Activity() {
         val box = ui.column(name, ui.spacer(10), desc, ui.spacer(10), content)
         box.setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(4))
         val scroll = ScrollView(this).apply { addView(box) }
-        AlertDialog.Builder(this).setTitle("Skill").setView(scroll)
+        styleDialog(AlertDialog.Builder(this).setTitle("Skill").setView(scroll)
             .setNegativeButton("Cancel") { _, _ -> done() }
             .setPositiveButton("Save") { _, _ ->
                 skill.name = name.text.toString().trim()
                 skill.description = desc.text.toString().trim()
                 skill.content = content.text.toString()
                 done()
-            }.show()
+            }.create()).show()
     }
 }
