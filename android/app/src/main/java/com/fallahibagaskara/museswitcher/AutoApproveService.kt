@@ -219,7 +219,9 @@ class AutoApproveService : Service() {
         }
         for (acc in accounts) {
             if (views.containsKey(acc.id)) continue
-            try { views[acc.id] = makeView(acc) } catch (e: Exception) { }
+            try { views[acc.id] = makeView(acc) } catch (e: Exception) {
+                CrashLog.write(this@AutoApproveService, "service makeView", e)
+            }
         }
         // Refresh notification text with current account names.
         val nm = getSystemService(NotificationManager::class.java)
