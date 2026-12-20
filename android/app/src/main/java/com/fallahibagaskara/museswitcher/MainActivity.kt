@@ -159,6 +159,7 @@ class MainActivity : Activity() {
 
     private var pendingOpenGroupId: String? = null
     private val threadRendered = HashMap<String, Pair<Int, View>>()
+    private val dashStaggerDone = HashSet<String>()
     private val finishedAtByMessage = HashMap<String, Long>()
     private val seenActiveMessages = HashSet<String>()
     private var threadTicker: Runnable? = null
@@ -613,7 +614,7 @@ class MainActivity : Activity() {
             contentView.translationX = slide * dir
             contentView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             contentView.animate().alpha(1f).translationX(0f)
-                .setDuration(230).setInterpolator(ease)
+                .setDuration(260).setInterpolator(ease)
                 .withEndAction { contentView.setLayerType(View.LAYER_TYPE_NONE, null) }
                 .start()
             if (outgoingContent != null && outgoingContent !== contentView &&
@@ -621,7 +622,7 @@ class MainActivity : Activity() {
             ) {
                 outgoingContent.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 outgoingContent.animate().alpha(0f).translationX(-slide * dir)
-                    .setDuration(230).setInterpolator(ease)
+                    .setDuration(260).setInterpolator(ease)
                     .withEndAction {
                         content.removeView(outgoingContent)
                         outgoingContent.alpha = 1f
@@ -662,7 +663,7 @@ class MainActivity : Activity() {
             shown.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             val ease = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
             shown.animate().alpha(1f).translationX(0f).translationY(0f)
-                .setDuration(220).setInterpolator(ease)
+                .setDuration(260).setInterpolator(ease)
                 .withEndAction { shown.setLayerType(View.LAYER_TYPE_NONE, null) }
                 .start()
         }
@@ -1169,7 +1170,7 @@ class MainActivity : Activity() {
         if (navHalf <= 0) return
         ind.animate().cancel()
         ind.animate().translationX(if (grupActive) navHalf.toFloat() else 0f)
-            .setDuration(240)
+            .setDuration(400)
             .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
             .start()
     }
@@ -1293,6 +1294,7 @@ class MainActivity : Activity() {
                         val lr = ui.row()
                         lr.addView(ui.mutedLabel(snap.planLabel ?: "Free plan", 11f), ui.lp(0, weight = 1f))
                         planPctView = ui.label("$pct%", 12f, ui.quotaColor(pct), true)
+                            .also { it.fontFeatureSettings = "tnum" }
                         lr.addView(planPctView)
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
@@ -1309,6 +1311,7 @@ class MainActivity : Activity() {
                             (snap.extraLabel ?: "Extra") + (tokens?.let { " · $it" } ?: ""), 11f)
                         lr.addView(extraLabelView, ui.lp(0, weight = 1f))
                         extraPctView = ui.label("$pct%", 12f, ui.extraColor(pct), true)
+                            .also { it.fontFeatureSettings = "tnum" }
                         lr.addView(extraPctView)
                         inner.addView(lr)
                         inner.addView(ui.spacer(3))
@@ -1326,6 +1329,13 @@ class MainActivity : Activity() {
                 striped.addView(inner, ui.lp(0, weight = 1f, start = 10))
                 val card = ui.compactCard(striped) { show(Screen.Account(acc.id)) }
                 card.contentDescription = acc.name
+                if (dashStaggerDone.add(acc.id)) {
+                    card.alpha = 0f; card.translationY = ui.dp(12).toFloat()
+                    card.animate().alpha(1f).translationY(0f)
+                        .setStartDelay((dashStaggerDone.size * 45L).coerceAtMost(360L))
+                        .setDuration(300)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                }
                 col.addView(card)
                 col.addView(ui.spacer(8))
             }
@@ -3323,8 +3333,14 @@ class MainActivity : Activity() {
                 (engine.progressByMessage[m.id]?.hashCode() ?: 0) * 17 +
                 (if (m.status.isTerminal) 1 else 0)
             val cached = threadRendered[m.id]
+            val isNew = cached == null
             val view = if (cached != null && cached.first == sig) cached.second
             else messageView(groupId, m).also { threadRendered[m.id] = sig to it }
+            if (isNew) {
+                view.alpha = 0f; view.translationY = ui.dp(10).toFloat()
+                view.animate().alpha(1f).translationY(0f).setDuration(240)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            }
             (view.parent as? ViewGroup)?.removeView(view)
             ordered.add(view)
         }

@@ -117,6 +117,7 @@ class Ui(val activity: Activity) {
 
     fun title(s: String, size: Float = 24f): TextView = TextView(activity).apply {
         text = s; textSize = size; setTextColor(this@Ui.text)
+        letterSpacing = -0.01f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
 
@@ -134,7 +135,7 @@ class Ui(val activity: Activity) {
             orientation = LinearLayout.VERTICAL
             background = rounded(card, 24, line)
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            elevation = dp(1).toFloat()
+            elevation = dp(2).toFloat()
             addView(content)
             if (onClick != null) { isClickable = true; setOnClickListener { onClick() } }
         }
@@ -181,8 +182,24 @@ class Ui(val activity: Activity) {
             }
             setPadding(dp(18), dp(10), dp(18), dp(10))
             minHeight = dp(46); minimumHeight = dp(46)
+            pressFeedback(this)
             setOnClickListener { onClick() }
         }
+
+    /** Soft press: tiny scale + fade, never a jump. */
+    fun pressFeedback(v: View) {
+        v.setOnTouchListener { view, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN ->
+                    view.animate().scaleX(0.96f).scaleY(0.96f)
+                        .setDuration(150).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                    view.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(150).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            }
+            false
+        }
+    }
 
     fun chip(s: String, selected: Boolean, onClick: () -> Unit): Button = Button(activity).apply {
         text = s; isAllCaps = false; textSize = 13f
@@ -190,6 +207,7 @@ class Ui(val activity: Activity) {
         setTextColor(if (selected) Color.WHITE else this@Ui.text)
         setPadding(dp(12), dp(4), dp(12), dp(4))
         minHeight = dp(36); minimumHeight = dp(36)
+        pressFeedback(this)
         setOnClickListener { onClick() }
     }
 
@@ -293,9 +311,22 @@ class Ui(val activity: Activity) {
         var barColor: Int = quotaColor(0)
             private set
         init { layoutParams = LinearLayout.LayoutParams(match, dp(heightDp)) }
+        private var shownF = 0f
+        private var barAnimator: android.animation.ValueAnimator? = null
         fun setPercent(p: Int, color: Int) {
-            percent = p.coerceIn(0, 100); barColor = color; invalidate()
+            val target = p.coerceIn(0, 100)
+            barColor = color
+            if (target == percent && shownF == target.toFloat()) { invalidate(); return }
+            percent = target
+            barAnimator?.cancel()
+            barAnimator = android.animation.ValueAnimator.ofFloat(shownF, target.toFloat()).apply {
+                duration = 550
+                interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener { shownF = it.animatedValue as Float; invalidate() }
+                start()
+            }
         }
+        override fun onDetachedFromWindow() { barAnimator?.cancel(); super.onDetachedFromWindow() }
         private var shader: android.graphics.LinearGradient? = null
         private var shaderKey = 0
         override fun onDraw(canvas: Canvas) {
@@ -303,8 +334,8 @@ class Ui(val activity: Activity) {
             paint.shader = null
             paint.color = line
             canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r, paint)
-            if (percent <= 0) return
-            val w = maxOf(height.toFloat(), width * percent / 100f)
+            if (shownF <= 0f) return
+            val w = maxOf(height.toFloat(), width * shownF / 100f)
             val key = barColor * 31 + width
             if (shader == null || shaderKey != key) {
                 val light = android.graphics.Color.rgb(
