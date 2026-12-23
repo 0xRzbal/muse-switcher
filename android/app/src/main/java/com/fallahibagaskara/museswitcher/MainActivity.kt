@@ -1324,7 +1324,7 @@ class MainActivity : Activity() {
 
         // Header: big title + count, menu (Manage), gear (Settings), + (add account).
         col.addView(tabHeader("Muse",
-            if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login") { show(Screen.AddAccount) })
+            if (n == 0) "Belum ada akun" else "$n akun") { show(Screen.AddAccount) })
         col.addView(ui.spacer(18))
 
         updateInfo?.let { info ->
@@ -1333,12 +1333,7 @@ class MainActivity : Activity() {
         }
 
         if (n > 0) {
-            // Hero summary card removed at bal's order (23 Dec 2026).
-            val sec = ui.row()
-            sec.addView(ui.sectionLabel("Akun"), ui.lp(0, weight = 1f))
-            sec.addView(ui.countPill("$n"))
-            col.addView(sec)
-            col.addView(ui.spacer(10))
+            // Hero card + Akun section row removed at bal's order (23 Dec 2026).
         }
 
         if (n == 0) {
