@@ -3,9 +3,9 @@
     <!-- Programmatic Views UI with its own bars: keep the classic
          insets instead of Android 15 enforced edge-to-edge. -->
     <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F4F5F8</item>
-        <item name="android:statusBarColor">#F4F5F8</item>
-        <item name="android:navigationBarColor">#F4F5F8</item>
+        <item name="android:windowBackground">#F3F5F9</item>
+        <item name="android:statusBarColor">#F3F5F9</item>
+        <item name="android:navigationBarColor">#F3F5F9</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
     </style>
