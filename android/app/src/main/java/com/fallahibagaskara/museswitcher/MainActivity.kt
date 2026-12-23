@@ -853,6 +853,10 @@ class MainActivity : Activity() {
 
     /** Quota values update in place — no rebuild, no glitch, scroll kept. */
     private fun patchDashboardCards() {
+        avgPlanQuota()?.let { avg ->
+            heroAvgView?.let { if (it.text.toString() != "$avg%") it.text = "$avg%" }
+            heroAvgBar?.setPercent(avg, android.graphics.Color.WHITE)
+        }
         for (acc in store.accounts) {
             val refs = dashRefs[acc.id] ?: continue
             val snap = store.quota[acc.id]
@@ -1060,13 +1064,12 @@ class MainActivity : Activity() {
         // Same sizing as the account header everywhere (bal, 20 Dec):
         // 46x38 icon back button, 38-tall row, glyph centred.
         val row = ui.row()
-        row.minimumHeight = ui.dp(38)
+        row.minimumHeight = ui.dp(40)
         if (back != null) {
-            row.addView(ui.iconBtn("‹", sizeDp = 38) { back() }.apply {
-                background = ui.rounded(ui.card, 19, ui.line); textSize = 18f
-            }, ui.lp(ui.dp(46), ui.dp(38), end = 10))
+            row.addView(ui.iconButton(Ui.Icon.BACK, sizeDp = 40, description = "Back") { back() },
+                ui.lp(ui.dp(40), ui.dp(40), end = 12))
         }
-        row.addView(ui.title(title, 21f), ui.lp(0, weight = 1f))
+        row.addView(ui.title(title, 22f), ui.lp(0, weight = 1f))
         return row
     }
 
@@ -1130,9 +1133,9 @@ class MainActivity : Activity() {
     // the layout listener re-fired after the width change and reset
     // translationX, killing the glide.)
     private var navIndicator: View? = null
-    private var navChatGlyph: TextView? = null
+    private var navChatGlyph: Ui.IconDrawable? = null
     private var navChatLabel: TextView? = null
-    private var navGrupGlyph: TextView? = null
+    private var navGrupGlyph: Ui.IconDrawable? = null
     private var navGrupLabel: TextView? = null
     private var navGrupDot: View? = null
     private var navGrupActive: Boolean = false
@@ -1143,58 +1146,67 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setBackgroundColor(ui.bg)
-            setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(12))
+            setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(14))
+            clipToPadding = false
         }
         val pill = android.widget.FrameLayout(this).apply {
-            background = ui.rounded(ui.card, 28)
+            background = ui.rounded(ui.card, 30, ui.line)
             setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+            ui.elevate(this, 8)
         }
         val indicator = View(this).apply {
-            background = android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(ui.heroStart, ui.heroEnd)
-            ).apply { cornerRadius = ui.dp(22).toFloat() }
+            background = ui.heroFill(24, android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT)
         }
         navIndicator = indicator
         pill.addView(indicator, android.widget.FrameLayout.LayoutParams(0, ui.dp(48)).apply {
             gravity = Gravity.CENTER_VERTICAL
         })
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun tab(glyph: String, label: String, target: Screen, isGrup: Boolean): View {
+        fun tab(icon: Ui.Icon, label: String, target: Screen, isGrup: Boolean): View {
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
                 setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12))
                 isClickable = true
+                contentDescription = label
                 setOnClickListener {
                     if (navGrupActive == isGrup) return@setOnClickListener
                     val now = android.os.SystemClock.uptimeMillis()
                     if (now - lastNavTapAt < 350) return@setOnClickListener
                     lastNavTapAt = now
-                    animate().scaleX(0.96f).scaleY(0.96f).setDuration(70)
-                        .withEndAction { animate().scaleX(1f).scaleY(1f).setDuration(120).start() }.start()
+                    haptic(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    animate().scaleX(0.94f).scaleY(0.94f).setDuration(70)
+                        .withEndAction {
+                            animate().scaleX(1f).scaleY(1f).setDuration(220)
+                                .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+                        }.start()
                     show(target)
                 }
             }
-            val g = ui.label(glyph, 16f, ui.muted)
+            val gd = ui.IconDrawable(icon, ui.muted, 20)
+            val g = android.widget.ImageView(this).apply { setImageDrawable(gd) }
             val l = ui.label(label, 14f, ui.muted, true)
-            cell.addView(g)
-            cell.addView(l, ui.lp(ui.wrap, start = 7))
+            cell.addView(g, ui.lp(ui.dp(20), ui.dp(20)))
+            cell.addView(l, ui.lp(ui.wrap, start = 8))
             if (isGrup) {
-                navGrupGlyph = g; navGrupLabel = l
+                navGrupGlyph = gd; navGrupLabel = l
                 val d = View(this).apply {
-                    background = ui.rounded(0xFF30D158.toInt(), 5)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(ui.success)
+                        setStroke(ui.dp(2), ui.card)
+                    }
                     visibility = View.GONE
                 }
                 navGrupDot = d
-                cell.addView(d, ui.lp(ui.dp(8), ui.dp(8), start = 7))
+                cell.addView(d, ui.lp(ui.dp(10), ui.dp(10), start = 7))
             } else {
-                navChatGlyph = g; navChatLabel = l
+                navChatGlyph = gd; navChatLabel = l
             }
             return cell
         }
-        tabs.addView(tab("\uD83D\uDCAC", "Chat", Screen.Dashboard, false), ui.lp(0, weight = 1f))
-        tabs.addView(tab("\uD83D\uDC65", "Grup", Screen.Groups, true), ui.lp(0, weight = 1f))
+        tabs.addView(tab(Ui.Icon.CHAT, "Chat", Screen.Dashboard, false), ui.lp(0, weight = 1f))
+        tabs.addView(tab(Ui.Icon.GROUP, "Grup", Screen.Groups, true), ui.lp(0, weight = 1f))
         pill.addView(tabs, android.widget.FrameLayout.LayoutParams(ui.match, ui.dp(48)).apply {
             gravity = Gravity.CENTER_VERTICAL
         })
@@ -1217,17 +1229,17 @@ class MainActivity : Activity() {
     private fun updateNav(grupActive: Boolean) {
         navGrupActive = grupActive
         val white = android.graphics.Color.WHITE
-        navChatGlyph?.setTextColor(if (!grupActive) white else ui.muted)
+        navChatGlyph?.color = if (!grupActive) white else ui.muted
         navChatLabel?.setTextColor(if (!grupActive) white else ui.muted)
-        navGrupGlyph?.setTextColor(if (grupActive) white else ui.muted)
+        navGrupGlyph?.color = if (grupActive) white else ui.muted
         navGrupLabel?.setTextColor(if (grupActive) white else ui.muted)
         navGrupDot?.visibility = if (engine.runningGroupId != null) View.VISIBLE else View.GONE
         val ind = navIndicator ?: return
         if (navHalf <= 0) return
         ind.animate().cancel()
         ind.animate().translationX(if (grupActive) navHalf.toFloat() else 0f)
-            .setDuration(400)
-            .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
+            .setDuration(420)
+            .setInterpolator(android.view.animation.PathInterpolator(0.3f, 1.25f, 0.4f, 1f))
             .start()
     }
 
@@ -1242,44 +1254,100 @@ class MainActivity : Activity() {
     )
     private val dashRefs = HashMap<String, DashRefs>()
     private var dashScroll: android.widget.ScrollView? = null
+    private var heroAvgView: TextView? = null
+    private var heroAvgBar: Ui.QuotaBarView? = null
+
+    /** Shared tab-root header: big title + subtitle, round icon actions. */
+    private fun tabHeader(title: String, subtitle: String, onAdd: () -> Unit): View {
+        val titleRow = ui.row()
+        titleRow.addView(ui.screenTitle(title, subtitle), ui.lp(0, weight = 1f))
+        titleRow.addView(ui.iconButton(Ui.Icon.MENU, sizeDp = 42, description = "Kelola akun") {
+            manageSelected.clear(); show(Screen.Manage)
+        }, ui.lp(ui.dp(42), ui.dp(42), end = 8))
+        titleRow.addView(ui.iconButton(Ui.Icon.GEAR, sizeDp = 42, description = "Settings") {
+            show(Screen.Settings)
+        }, ui.lp(ui.dp(42), ui.dp(42), end = 8))
+        titleRow.addView(ui.iconButton(Ui.Icon.PLUS, primary = true, sizeDp = 42, description = "Tambah") {
+            onAdd()
+        }, ui.lp(ui.dp(42), ui.dp(42)))
+        return titleRow
+    }
+
+    private fun avgPlanQuota(): Int? {
+        val vals = store.accounts.mapNotNull { store.quota[it.id]?.planRemainingPercent }
+        return if (vals.isEmpty()) null else vals.sum() / vals.size
+    }
+
+    /** Gradient summary card on top of the dashboard. */
+    private fun dashboardHero(n: Int, loggedIn: Int): View {
+        val inner = ui.column()
+        val top = ui.row()
+        top.addView(ui.ghostIcon(Ui.Icon.BOLT, 40))
+        val tc = ui.column()
+        tc.addView(ui.whiteLabel("Ringkasan kuota", 16f, 255, true))
+        tc.addView(ui.whiteLabel("$n akun terhubung", 12.5f, 215))
+        top.addView(tc, ui.lp(0, weight = 1f, start = 12))
+        top.addView(ui.ghostPillButton("\u21BB  Cek kuota") {
+            haptic(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            refreshLiveQuota()
+            toast("Mengecek kuota semua akun…")
+        })
+        inner.addView(top)
+        inner.addView(ui.spacer(18))
+        val avg = avgPlanQuota()
+        val low = store.accounts.count { (store.quota[it.id]?.planRemainingPercent ?: 100) <= 20 }
+        val stats = ui.row()
+        val (avgCol, avgView) = ui.heroStat(avg?.let { "$it%" } ?: "—", "Rata-rata sisa")
+        heroAvgView = avgView
+        stats.addView(avgCol, ui.lp(0, weight = 1f))
+        stats.addView(View(this).apply { setBackgroundColor(android.graphics.Color.argb(56, 255, 255, 255)) },
+            ui.lp(ui.dp(1), ui.dp(34), end = 14))
+        stats.addView(ui.heroStat("$loggedIn/$n", "Login aktif").first, ui.lp(0, weight = 1f))
+        stats.addView(View(this).apply { setBackgroundColor(android.graphics.Color.argb(56, 255, 255, 255)) },
+            ui.lp(ui.dp(1), ui.dp(34), end = 14))
+        stats.addView(ui.heroStat("$low", "Kuota rendah").first, ui.lp(0, weight = 1f))
+        inner.addView(stats)
+        inner.addView(ui.spacer(16))
+        // Average bar on a translucent track (white fill reads on gradient).
+        val bar = ui.QuotaBarView(6)
+        bar.setPercent(avg ?: 0, android.graphics.Color.WHITE)
+        heroAvgBar = bar
+        inner.addView(bar)
+        return ui.heroCard(inner)
+    }
 
     private fun dashboardScreen(): View {
         val col = ui.column()
         val n = store.accounts.size
         val loggedIn = store.accounts.count { it.cookies.isNotEmpty() }
+        heroAvgView = null; heroAvgBar = null
 
-        // Header: title + count, gear (Settings), + (add account).
-        val titleRow = ui.row()
-        val titleCol = ui.column()
-        titleCol.addView(ui.title("Muse", 28f))
-        val subChip = ui.label(
-            if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login", 12f, ui.muted, true)
-        subChip.background = ui.rounded(ui.card, 12, ui.line)
-        subChip.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
-        titleCol.addView(subChip, ui.lp(ui.wrap))
-        titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 38) { manageSelected.clear(); show(Screen.Manage) }.apply {
-            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
-        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
-        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 38) { show(Screen.Settings) }.apply {
-            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
-        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
-        titleRow.addView(ui.iconBtn("+", sizeDp = 38) { show(Screen.AddAccount) }.apply {
-            background = ui.rounded(ui.accent, 19); setTextColor(android.graphics.Color.WHITE); textSize = 18f
-        }, ui.lp(ui.dp(46), ui.dp(38)))
-        col.addView(titleRow)
-        col.addView(ui.spacer(16))
+        // Header: big title + count, menu (Manage), gear (Settings), + (add account).
+        col.addView(tabHeader("Muse",
+            if (n == 0) "Belum ada akun" else "$n akun · $loggedIn login") { show(Screen.AddAccount) })
+        col.addView(ui.spacer(18))
 
         updateInfo?.let { info ->
             col.addView(updateBanner(info))
             col.addView(ui.spacer(16))
         }
 
+        if (n > 0) {
+            col.addView(dashboardHero(n, loggedIn))
+            col.addView(ui.spacer(22))
+            val sec = ui.row()
+            sec.addView(ui.sectionLabel("Akun"), ui.lp(0, weight = 1f))
+            sec.addView(ui.countPill("$n"))
+            col.addView(sec)
+            col.addView(ui.spacer(10))
+        }
+
         if (n == 0) {
             val empty = ui.column()
             empty.gravity = Gravity.CENTER_HORIZONTAL
-            empty.addView(ui.gradientTile("\uD83D\uDC65", 84, 34f, 42))
-            empty.addView(ui.spacer(16))
+            empty.setPadding(0, ui.dp(12), 0, ui.dp(4))
+            empty.addView(ui.gradientTile("\uD83D\uDC65", 84, 34f, 28))
+            empty.addView(ui.spacer(18))
             empty.addView(ui.label("Belum ada akun", 20f, ui.text, true))
             empty.addView(ui.spacer(6))
             val desc = ui.mutedLabel(
@@ -1302,7 +1370,9 @@ class MainActivity : Activity() {
                 r.addView(ui.accountAvatar(acc, 46))
                 val names = ui.column()
                 val nameRow = ui.row()
-                nameRow.addView(ui.label(acc.name, 16f, ui.text, true))
+                nameRow.addView(ui.label(acc.name, 16f, ui.text, true).apply {
+                    maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                }, ui.lp(ui.wrap).apply { weight = 0f })
                 val proxy = acc.proxy
                 if (proxy != null) {
                     nameRow.addView(ui.badge(proxy.badgeText, proxy.enabled), ui.lp(ui.wrap, start = 8))
@@ -1316,8 +1386,9 @@ class MainActivity : Activity() {
                 if (planPct != null && planPct <= 20) {
                     val low = ui.label("Kuota rendah", 11f,
                         if (planPct <= 10) ui.danger else ui.warn, true)
-                    low.background = ui.rounded(ui.card, 10, if (planPct <= 10) ui.danger else ui.warn)
-                    low.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2))
+                    val lowC = if (planPct <= 10) ui.danger else ui.warn
+                    low.background = ui.rounded(ui.withAlpha(lowC, if (ui.dark) 40 else 28), 10)
+                    low.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
                     nameRow.addView(low, ui.lp(ui.wrap, start = 6))
                 }
                 names.addView(nameRow)
@@ -1333,12 +1404,14 @@ class MainActivity : Activity() {
                 val subtitleView = if (stale) ui.label(subtitle, 12f, 0xFFFF9F0A.toInt())
                     else ui.mutedLabel(subtitle, 12f)
                 names.addView(subtitleView)
-                r.addView(names, ui.lp(0, weight = 1f, start = 10))
+                r.addView(names, ui.lp(0, weight = 1f, start = 12))
                 val chevronView = ui.mutedLabel(
-                    if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 18f)
-                r.addView(chevronView)
+                    if (webViews.quota.isRefreshing(acc.id)) "…" else "›", 20f)
+                chevronView.gravity = Gravity.CENTER
+                chevronView.background = ui.rounded(ui.cardHi, 14)
+                r.addView(chevronView, ui.lp(ui.dp(28), ui.dp(28), start = 6))
                 inner.addView(r)
-                inner.addView(ui.spacer(10))
+                inner.addView(ui.spacer(12))
                 if (snap == null) {
                     dashRefs[acc.id] = DashRefs(subtitleView, chevronView, null, null, null, null, null)
                     inner.addView(ui.mutedLabel(
@@ -1359,12 +1432,12 @@ class MainActivity : Activity() {
                             .also { it.fontFeatureSettings = "tnum" }
                         lr.addView(planPctView)
                         inner.addView(lr)
-                        inner.addView(ui.spacer(3))
+                        inner.addView(ui.spacer(5))
                         planBarView = ui.QuotaBarView(9).also { it.setPercent(pct, ui.quotaColor(pct)) }
                         inner.addView(planBarView)
                     }
                     snap.extraRemainingPercent?.let { pct ->
-                        inner.addView(ui.spacer(7))
+                        inner.addView(ui.spacer(10))
                         val tokens = snap.extraValue?.let {
                             Regex("\\(([^)]+)\\)").find(it)?.groupValues?.get(1)
                         }
@@ -1376,7 +1449,7 @@ class MainActivity : Activity() {
                             .also { it.fontFeatureSettings = "tnum" }
                         lr.addView(extraPctView)
                         inner.addView(lr)
-                        inner.addView(ui.spacer(3))
+                        inner.addView(ui.spacer(5))
                         extraBarView = ui.QuotaBarView(7).also { it.setPercent(pct, ui.extraColor(pct)) }
                         inner.addView(extraBarView)
                     }
@@ -1388,23 +1461,23 @@ class MainActivity : Activity() {
                 stripe.background = ui.rounded(
                     try { android.graphics.Color.parseColor(acc.colorHex) } catch (e: Exception) { ui.accent }, 3)
                 striped.addView(stripe, ui.lp(ui.dp(4), ui.match))
-                striped.addView(inner, ui.lp(0, weight = 1f, start = 10))
+                striped.addView(inner, ui.lp(0, weight = 1f, start = 12))
                 val card = ui.compactCard(striped) { show(Screen.Account(acc.id)) }
                 card.contentDescription = acc.name
                 if (dashStaggerDone.add(acc.id)) {
                     card.alpha = 0f; card.translationY = ui.dp(12).toFloat()
                     card.animate().alpha(1f).translationY(0f)
-                        .setStartDelay((dashStaggerDone.size * 45L).coerceAtMost(360L))
-                        .setDuration(300)
-                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                        .setStartDelay((dashStaggerDone.size * 50L).coerceAtMost(400L))
+                        .setDuration(380)
+                        .setInterpolator(ui.easeOut).start()
                 }
                 col.addView(card)
-                col.addView(ui.spacer(10))
+                col.addView(ui.spacer(12))
             }
         }
 
         val page = ui.column(col)
-        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(24))
+        page.setPadding(ui.dp(18), ui.dp(20), ui.dp(18), ui.dp(28))
         val refresh = androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this)
         refresh.setColorSchemeColors(ui.accent)
         refresh.setProgressBackgroundColorSchemeColor(ui.card)
@@ -2450,14 +2523,15 @@ class MainActivity : Activity() {
         bar.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
         // Side buttons follow the middle chip's size (38dp tall), not
         // the other way round - smaller sides, roomier header.
-        val backBtn = ui.iconBtn("\u2039", sizeDp = 38) { show(Screen.Dashboard) }
-        backBtn.background = ui.rounded(ui.card, 19, ui.line); backBtn.textSize = 18f
-        bar.addView(backBtn, ui.lp(ui.dp(46), ui.dp(38), end = 10))
+        val backBtn = ui.iconButton(Ui.Icon.BACK, sizeDp = 38, description = "Back") { show(Screen.Dashboard) }
+        bar.addView(backBtn, ui.lp(ui.dp(38), ui.dp(38), end = 10))
         val snap = store.quota[acc.id]
         val pillText = acc.name + (snap?.planRemainingPercent?.let { " · $it%" } ?: "") + "  \u25BE"
         bar.addView(ui.chip(pillText, true) { quickSwitch(acc.id) },
             ui.lp(0, ui.dp(38), weight = 1f, end = 10))
-        val refreshBtn = ui.iconBtn("↻", sizeDp = 38) {
+        lateinit var refreshBtn: android.widget.ImageButton
+        refreshBtn = ui.iconButton(Ui.Icon.REFRESH, sizeDp = 38, description = "Refresh") {
+            refreshBtn.animate().rotationBy(360f).setDuration(480).setInterpolator(ui.easeOut).start()
             view.clearCache(false)
             view.reload()
             // Refresh the quota reading through the account's route too.
@@ -2468,8 +2542,7 @@ class MainActivity : Activity() {
             }
             toast("Refresh ${acc.name}")
         }
-        refreshBtn.background = ui.rounded(ui.card, 19, ui.line); refreshBtn.textSize = 17f
-        bar.addView(refreshBtn, ui.lp(ui.dp(46), ui.dp(38)))
+        bar.addView(refreshBtn, ui.lp(ui.dp(38), ui.dp(38)))
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2705,8 +2778,10 @@ class MainActivity : Activity() {
             nameCol.addView(ui.label(routeText, 12f,
                 if (wgRunning) 0xFF30D158.toInt() else ui.muted, wgRunning))
             r.addView(nameCol, ui.lp(0, weight = 1f, start = 12))
-            r.addView(ui.iconBtn("\u2191") { moveAccount(index, -1) }, ui.lp(ui.wrap, end = 6))
-            r.addView(ui.iconBtn("\u2193") { moveAccount(index, 1) }, ui.lp(ui.wrap))
+            r.addView(ui.iconButton(Ui.Icon.UP, sizeDp = 36, description = "Naik") { moveAccount(index, -1) },
+                ui.lp(ui.dp(36), ui.dp(36), end = 6))
+            r.addView(ui.iconButton(Ui.Icon.DOWN, sizeDp = 36, description = "Turun") { moveAccount(index, 1) },
+                ui.lp(ui.dp(36), ui.dp(36)))
             inner.addView(r)
             inner.addView(ui.spacer(12))
             inner.addView(ui.divider())
@@ -3499,39 +3574,28 @@ class MainActivity : Activity() {
 
     private fun groupsScreen(): View {
         val col = ui.column()
-        val titleRow = ui.row()
-        val titleCol = ui.column()
-        titleCol.addView(ui.title("Grup", 28f))
-        val gSub = ui.label(
-            if (store.groups.isEmpty()) "Belum ada grup" else "${store.groups.size} grup", 12f, ui.muted, true)
-        gSub.background = ui.rounded(ui.card, 12, ui.line)
-        gSub.setPadding(ui.dp(9), ui.dp(3), ui.dp(9), ui.dp(3))
-        titleCol.addView(gSub, ui.lp(ui.wrap))
-        titleRow.addView(titleCol, ui.lp(0, weight = 1f))
-        titleRow.addView(ui.iconBtn("\u2630", sizeDp = 38) { manageSelected.clear(); show(Screen.Manage) }.apply {
-            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
-        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
-        titleRow.addView(ui.iconBtn("\u2699", sizeDp = 38) { show(Screen.Settings) }.apply {
-            background = ui.rounded(ui.card, 19, ui.line); textSize = 16f
-        }, ui.lp(ui.dp(46), ui.dp(38), end = 8))
-        titleRow.addView(ui.iconBtn("+", sizeDp = 38) {
+        col.addView(tabHeader("Grup",
+            if (store.groups.isEmpty()) "Belum ada grup" else "${store.groups.size} grup \u00b7 kirim ke banyak akun") {
             if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
             else show(Screen.GroupSettings(null))
-        }.apply {
-            background = ui.rounded(ui.accent, 19); setTextColor(android.graphics.Color.WHITE); textSize = 18f
-        }, ui.lp(ui.dp(46), ui.dp(38)))
-        col.addView(titleRow)
-        col.addView(ui.spacer(14))
+        })
+        col.addView(ui.spacer(18))
         if (store.groups.isEmpty()) {
             val empty = ui.column()
             empty.gravity = Gravity.CENTER_HORIZONTAL
-            empty.addView(ui.gradientTile("\uD83D\uDC65", 72, 30f, 36))
-            empty.addView(ui.spacer(12))
-            empty.addView(ui.label("Belum ada grup", 17f, ui.text, true))
-            empty.addView(ui.spacer(4))
-            val d = ui.mutedLabel("Buat grup untuk mengirim satu prompt ke beberapa akun sekaligus.", 14f)
+            empty.setPadding(0, ui.dp(12), 0, ui.dp(4))
+            empty.addView(ui.gradientTile("\uD83D\uDC65", 76, 30f, 26))
+            empty.addView(ui.spacer(16))
+            empty.addView(ui.label("Belum ada grup", 19f, ui.text, true))
+            empty.addView(ui.spacer(6))
+            val d = ui.mutedLabel("Buat grup untuk mengirim satu prompt ke beberapa akun sekaligus.", 14.5f)
             d.gravity = Gravity.CENTER
             empty.addView(d)
+            empty.addView(ui.spacer(16))
+            empty.addView(ui.button("+ Buat grup", primary = true) {
+                if (store.accounts.isEmpty()) toast("Tambahkan akun dulu.")
+                else show(Screen.GroupSettings(null))
+            }, ui.lp(ui.match))
             col.addView(ui.cardView(empty))
         }
         for (group in store.groups) {
@@ -3549,11 +3613,15 @@ class MainActivity : Activity() {
                 ui.dp(36 + maxOf(0, memberAccs.size - 1) * 22), ui.dp(36))
             r.addView(stack)
             val names = ui.column()
-            names.addView(ui.label(group.name.ifEmpty { "Grup" }, 16f, ui.text, true))
+            names.addView(ui.label(group.name.ifEmpty { "Grup" }, 16f, ui.text, true).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            })
             val memberNames = group.members.mapNotNull { store.account(it.accountId)?.name }
             names.addView(ui.mutedLabel(
                 "${memberNames.size} anggota" +
-                    if (memberNames.isNotEmpty()) ": " + memberNames.joinToString(", ") else "", 13f))
+                    if (memberNames.isNotEmpty()) ": " + memberNames.joinToString(", ") else "", 13f).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            })
             r.addView(names, ui.lp(0, weight = 1f, start = 12))
             r.addView(ui.stateChip(group.workflowMode.label, false))
             inner.addView(r)
@@ -3587,7 +3655,7 @@ class MainActivity : Activity() {
             col.addView(ui.spacer(12))
         }
         val page = ui.column(col)
-        page.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(24))
+        page.setPadding(ui.dp(18), ui.dp(20), ui.dp(18), ui.dp(28))
         return ui.scroll(page)
     }
 
@@ -3608,9 +3676,8 @@ class MainActivity : Activity() {
         }
         // Same header sizing as the account screen (bal, 20 Dec):
         // 46x38 icon buttons, glyphs centred, heights aligned.
-        bar.addView(ui.iconBtn("‹", sizeDp = 38) { show(Screen.Groups) }.apply {
-            background = ui.rounded(ui.card, 19, ui.line); textSize = 18f
-        }, ui.lp(ui.dp(46), ui.dp(38), end = 10))
+        bar.addView(ui.iconButton(Ui.Icon.BACK, sizeDp = 38, description = "Back") { show(Screen.Groups) },
+            ui.lp(ui.dp(38), ui.dp(38), end = 10))
         val titles = ui.column()
         titles.addView(ui.label(group.name.ifEmpty { "Group" }, 17f, ui.text, true))
         val subRow = ui.row()
@@ -3620,9 +3687,9 @@ class MainActivity : Activity() {
             "${group.workflowMode.label} · ${group.members.count { store.account(it.accountId) != null }} members · max ${GroupEngine.MAX_CONCURRENT} at once", 11f))
         titles.addView(subRow)
         bar.addView(titles, ui.lp(0, weight = 1f))
-        bar.addView(ui.iconBtn("\u2699", sizeDp = 38) { show(Screen.GroupSettings(groupId)) }.apply {
-            background = ui.rounded(ui.card, 19, ui.line); textSize = 17f
-        }, ui.lp(ui.dp(46), ui.dp(38)))
+        bar.addView(ui.iconButton(Ui.Icon.GEAR, sizeDp = 38, description = "Group settings") {
+            show(Screen.GroupSettings(groupId))
+        }, ui.lp(ui.dp(38), ui.dp(38)))
         col.addView(bar)
 
         val messages = ui.column()
@@ -3643,7 +3710,7 @@ class MainActivity : Activity() {
         col.addView(chipScroll)
 
         val composer = ui.input("Pesan…  @all atau @nama", multiline = true, minLines = 1)
-        composer.background = ui.rounded(ui.card, 21, ui.line)
+        composer.background = ui.focusBg(21)
         composer.maxLines = 4
         composer.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
         composer.minHeight = ui.dp(42)
@@ -3652,7 +3719,8 @@ class MainActivity : Activity() {
         inputRow.gravity = Gravity.BOTTOM
         inputRow.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(12))
         val atBtn = ui.iconBtn("@", sizeDp = 42) { mentionPicker(groupId) }.apply {
-            background = ui.rounded(ui.card, 21, ui.line); textSize = 15f
+            background = ui.ripple(ui.rounded(ui.card, 21, ui.line), 21); textSize = 16f
+            setTextColor(ui.accent)
         }
         inputRow.addView(atBtn, ui.lp(ui.dp(42), ui.dp(42), end = 8))
         inputRow.addView(composer, ui.lp(0, weight = 1f))
@@ -3724,13 +3792,14 @@ class MainActivity : Activity() {
         threadActions?.let { actions ->
             actions.removeAllViews()
             if (engine.isRunning) {
-                actions.addView(ui.button("Cancel", dangerBtn = true) { engine.cancel() }.apply {
+                actions.addView(ui.button("Batal", dangerBtn = true) { engine.cancel() }.apply {
                     minHeight = ui.dp(42); minimumHeight = ui.dp(42)
-                    background = ui.rounded(ui.danger, 21)
+                    setPadding(ui.dp(14), 0, ui.dp(14), 0)
+                    background = ui.ripple(ui.rounded(ui.danger, 21), 21, true)
+                    setTextColor(android.graphics.Color.WHITE)
                 }, ui.lp(ui.wrap, ui.dp(42)))
             } else {
-                actions.addView(ui.button("Send", primary = true) {
-                    // (height aligned below)
+                actions.addView(ui.iconButton(Ui.Icon.SEND, primary = true, sizeDp = 42, description = "Kirim") {
                     haptic(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                     if (android.os.Build.VERSION.SDK_INT >= 33 &&
                         checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -3746,10 +3815,7 @@ class MainActivity : Activity() {
                         threadComposer?.setText("")
                         updateThread(groupId, scrollToBottom = true)
                     }
-                }.apply {
-                    minHeight = ui.dp(42); minimumHeight = ui.dp(42)
-                    background = ui.rounded(ui.accent, 21)
-                }, ui.lp(ui.wrap, ui.dp(42)))
+                }, ui.lp(ui.dp(42), ui.dp(42)))
             }
         }
         if (scrollToBottom || engine.isRunning) {
