@@ -1333,8 +1333,7 @@ class MainActivity : Activity() {
         }
 
         if (n > 0) {
-            col.addView(dashboardHero(n, loggedIn))
-            col.addView(ui.spacer(22))
+            // Hero summary card removed at bal's order (23 Dec 2026).
             val sec = ui.row()
             sec.addView(ui.sectionLabel("Akun"), ui.lp(0, weight = 1f))
             sec.addView(ui.countPill("$n"))
