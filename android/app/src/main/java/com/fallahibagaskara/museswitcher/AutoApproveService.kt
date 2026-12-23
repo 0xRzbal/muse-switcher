@@ -287,10 +287,10 @@ class AutoApproveService : Service() {
             override fun onRenderProcessGone(
                 v: WebView?, detail: android.webkit.RenderProcessGoneDetail?
             ): Boolean {
-                // A dead renderer (OOM etc.) must not take the app
-                // down: drop the view, the tick rebuilds it.
-                CrashLog.write(this@AutoApproveService, "service renderer gone",
-                    RuntimeException("didCrash=" + (detail?.didCrash() ?: false)))
+                // A dead renderer (system memory reclaim, didCrash=false)
+                // must not take the app down: drop the view, the tick
+                // rebuilds it within seconds. Handled recovery, so no
+                // crash-log entry — it only confused the Settings log.
                 views.remove(account.id)
                 try { v?.destroy() } catch (e: Exception) { }
                 return true
