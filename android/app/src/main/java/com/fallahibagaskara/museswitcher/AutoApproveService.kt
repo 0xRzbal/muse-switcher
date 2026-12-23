@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
@@ -44,6 +45,26 @@ class AutoApproveService : Service() {
     private var ticking = false
     private var rotation = 0
     private var tickCount = 0
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    // Without a partial wake lock the CPU sleeps when the screen is
+    // off: the 5s tick handler and the hidden pages' JS timers freeze,
+    // so approvals only get clicked after the user opens the app and
+    // wakes the process. Held only while background mode is watching.
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "museswitcher:auto-approve"
+            ).apply { setReferenceCounted(false); acquire() }
+        } catch (e: Exception) { CrashLog.write(this, "wakeLock acquire", e) }
+    }
+
+    private fun releaseWakeLock() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (ignored: Exception) { }
+        wakeLock = null
+    }
 
     companion object {
         const val ACTION_START = "com.fallahibagaskara.museswitcher.AA_START"
@@ -166,6 +187,7 @@ class AutoApproveService : Service() {
             return START_NOT_STICKY
         }
         running = true
+        acquireWakeLock()
         try { syncViews(accounts) } catch (e: Exception) {
             CrashLog.write(this, "service syncViews", e)
         }
@@ -183,6 +205,7 @@ class AutoApproveService : Service() {
 
     override fun onDestroy() {
         running = false
+        releaseWakeLock()
         handler.removeCallbacksAndMessages(null)
         views.values.forEach { v ->
             try { v.stopLoading(); v.destroy() } catch (e: Exception) { }
@@ -193,6 +216,7 @@ class AutoApproveService : Service() {
 
     private fun shutdown() {
         running = false
+        releaseWakeLock()
         handler.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
